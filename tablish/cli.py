@@ -13,6 +13,7 @@ from . import t
 from .config import ReleaseError
 from .info import MetadataItem, ReleaseMetadata, collectReleaseMetadata
 from .release import ReleaseOptions, createRelease, parseSemver, resumeRelease
+from .workflow import createGithubReleaseWorkflow
 
 _BUMP_TYPES: t.Final[dict[str, t.BumpType]] = {
     "break": "break",
@@ -159,11 +160,18 @@ def _buildArgParser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        metavar="{break,feature,bugfix,major,minor,patch,MAJOR.MINOR.PATCH,info,resume}",
+        metavar="{break,feature,bugfix,major,minor,patch,MAJOR.MINOR.PATCH,info,resume,github-workflow}",
         help=(
             "Bump type (break/major, feature/minor, bugfix/patch), explicit MAJOR.MINOR.PATCH version, "
-            + "'info' to print publish metadata, or 'resume' to finish an interrupted upload or git release."
+            + "'info' to print publish metadata, 'resume' to finish an interrupted upload or git release, "
+            + "or 'github-workflow' to create a GitHub Actions release workflow."
         ),
+    )
+    parser.add_argument(
+        "filename",
+        nargs="?",
+        default=None,
+        help="Optional workflow filename under .github/workflows/ for 'github-workflow' (defaults to release.yml).",
     )
     parser.add_argument(
         "--test",
@@ -175,7 +183,7 @@ def _buildArgParser() -> argparse.ArgumentParser:
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help="Run checks and build/validate artifacts without uploading or pushing to git.",
+        help="Preview actions without uploading, pushing to git, or writing workflow files.",
     )
     parser.add_argument(
         "--skip-lint",
@@ -194,6 +202,12 @@ def _buildArgParser() -> argparse.ArgumentParser:
         dest="verbose_pypi",
         action="store_true",
         help="Pass --verbose to `twine upload` for full PyPI responses and error messages.",
+    )
+    parser.add_argument(
+        "--force",
+        dest="force",
+        action="store_true",
+        help="Overwrite an existing workflow file when running 'github-workflow'.",
     )
     parser.add_argument(
         "-C",
@@ -220,6 +234,7 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
     rawTarget: str = args.target
     isInfo = False
     isResume = False
+    isGithubWorkflow = False
     bump: t.BumpType | None = None
     explicitVersion: t.Semver | None = None
 
@@ -229,6 +244,20 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
         isResume = True
         if args.test:
             parser.error("cannot combine 'resume' with --test.")
+    elif rawTarget == "github-workflow":
+        isGithubWorkflow = True
+        invalidFlags = [
+            flag
+            for flag, isSet in (
+                ("--test", args.test),
+                ("--skip-lint", args.skip_lint),
+                ("--no-tag", args.no_tag),
+                ("--verbose-pypi", args.verbose_pypi),
+            )
+            if isSet
+        ]
+        if invalidFlags:
+            parser.error(f"cannot combine 'github-workflow' with {', '.join(invalidFlags)}.")
     elif rawTarget in _BUMP_TYPES:
         bump = _BUMP_TYPES[rawTarget]
     else:
@@ -237,8 +266,14 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
         except ReleaseError:
             parser.error(
                 f"invalid release target {rawTarget!r}: expected 'break'/'major', "
-                + "'feature'/'minor', 'bugfix'/'patch', a MAJOR.MINOR.PATCH version, 'info', or 'resume'.",
+                + "'feature'/'minor', 'bugfix'/'patch', a MAJOR.MINOR.PATCH version, "
+                + "'info', 'resume', or 'github-workflow'.",
             )
+
+    if args.filename is not None and not isGithubWorkflow:
+        parser.error("a filename argument can only be used with 'github-workflow'.")
+    if args.force and not isGithubWorkflow:
+        parser.error("--force can only be used with 'github-workflow'.")
 
     options = ReleaseOptions(
         bump=bump,
@@ -250,6 +285,9 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
         verbosePypi=bool(args.verbose_pypi),
         info=isInfo,
         resume=isResume,
+        githubWorkflow=isGithubWorkflow,
+        workflowFilename=args.filename,
+        force=bool(args.force),
     )
     return (options, args.project_dir)
 
@@ -264,6 +302,9 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             return 0
         if options.resume:
             resumeRelease(options, projectRoot=projectDir, onMessage=print)
+            return 0
+        if options.githubWorkflow:
+            createGithubReleaseWorkflow(options, projectRoot=projectDir, onMessage=print)
             return 0
         createRelease(options, projectRoot=projectDir, onMessage=print)
     except ReleaseError as exc:

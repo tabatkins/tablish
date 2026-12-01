@@ -40,6 +40,7 @@ tablish bugfix --no-tag         # skip creating/pushing a git tag
 tablish bugfix --verbose-pypi   # show verbose output and error details from PyPI upload
 tablish info                    # display resolved publish metadata (explicit vs defaulted)
 tablish resume                  # finish remaining upload and/or git steps after a failure
+tablish github-workflow [FILE]  # create .github/workflows/release.yml (or FILE) for GitHub Releases
 ```
 
 ### `tablish info`
@@ -49,6 +50,10 @@ Prints the resolved metadata and preflight status that `tablish` would use to pu
 ### `tablish resume`
 
 Continues an interrupted release after an irreversible PyPI upload has already started or completed, without rebuilding or re-uploading already-published files. If `twine upload` fails partway through uploading distribution files, `tablish resume` uploads only the remaining file(s) with `--skip-existing` (supporting `--verbose-pypi`) and cleans up build artifacts; if a post-upload git step (`add`, `commit`, `tag`, or `push`) fails, it skips steps already completed and finishes the rest. Supports `--dry-run` to preview remaining actions and `--no-tag` to skip tagging.
+
+### `tablish github-workflow [FILENAME]`
+
+Creates `.github/workflows/release.yml` (or `.github/workflows/<FILENAME>` if an optional filename is provided, appending `.yml` if omitted) to automatically publish a GitHub Release whenever a matching version tag is pushed (using GitHub Actions' built-in `GITHUB_TOKEN` and `gh release create --verify-tag --generate-notes`, with no extra tokens or third-party actions to maintain). The workflow's `on.push.tags` filter pattern is derived directly from your configured `tag-format` with `{version}` expanded to `[0-9]+.[0-9]+.[0-9]+` (so the default `v{version}` produces `'v[0-9]+.[0-9]+.[0-9]+'`, matching semver tags strictly instead of any `v*` tag). Supports `--dry-run` to preview the generated YAML and `--force` to overwrite an existing workflow file.
 
 ## PyPI Credentials
 

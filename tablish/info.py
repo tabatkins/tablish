@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import git, pending, release, t
 from .config import TABLISH_KDL_FILENAME, ReleaseError, TablishConfig, loadConfig
+from .workflow import findGithubWorkflows
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +293,20 @@ def _collectGitReleaseMetadata(
         items.append(_configItem(config, section, "generated-files", f"{fileCount} {fileNoun}", details=genDetails))
     else:
         items.append(_configItem(config, section, "generated-files", "(none)"))
+
+    workflows = findGithubWorkflows(root)
+    if workflows:
+        items.append(
+            MetadataItem(
+                section,
+                "github-workflow",
+                ", ".join(path.as_posix() for path in workflows),
+                "derived",
+                status="ok",
+            ),
+        )
+    else:
+        items.append(MetadataItem(section, "github-workflow", "not found", "derived"))
 
     if isValidRepo:
         try:

@@ -37,6 +37,9 @@ class ReleaseOptions:
     verbosePypi: bool = False
     info: bool = False
     resume: bool = False
+    githubWorkflow: bool = False
+    workflowFilename: str | None = None
+    force: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,6 +480,15 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
         raise ReleaseError(msg)
     if options.resume:
         msg = "Use resumeRelease() to finish a pending release rather than createRelease()."
+        raise ReleaseError(msg)
+    if options.githubWorkflow:
+        msg = "Use createGithubReleaseWorkflow() to generate a GitHub Actions workflow rather than createRelease()."
+        raise ReleaseError(msg)
+    if options.workflowFilename is not None:
+        msg = "workflowFilename is only supported with 'github-workflow'."
+        raise ReleaseError(msg)
+    if options.force:
+        msg = "--force is only supported with 'github-workflow'."
         raise ReleaseError(msg)
     if options.bump is None and options.version is None:
         msg = "Either a bump type (break/major, feature/minor, bugfix/patch) or an explicit version is required."
@@ -988,6 +1000,12 @@ def resumeRelease(
     opts = options if options is not None else ReleaseOptions(resume=True)
     if opts.test:
         msg = "Cannot combine 'resume' with --test."
+        raise ReleaseError(msg)
+    if opts.workflowFilename is not None:
+        msg = "Cannot combine 'resume' with a workflow filename."
+        raise ReleaseError(msg)
+    if opts.force:
+        msg = "Cannot combine 'resume' with --force."
         raise ReleaseError(msg)
 
     root = (projectRoot or Path.cwd()).resolve()

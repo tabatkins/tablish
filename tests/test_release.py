@@ -243,8 +243,38 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(dryRun=True, noTag=True, resume=True),
         Path("sub"),
     )
+    assert parseArgs(["github-workflow"]) == (ReleaseOptions(githubWorkflow=True), None)
+    assert parseArgs(["github-workflow", "publish.yml"]) == (
+        ReleaseOptions(githubWorkflow=True, workflowFilename="publish.yml"),
+        None,
+    )
+    assert parseArgs(["github-workflow", "--dry-run", "publish.yaml"]) == (
+        ReleaseOptions(dryRun=True, githubWorkflow=True, workflowFilename="publish.yaml"),
+        None,
+    )
+    assert parseArgs(["github-workflow", "gh-release", "--dry-run", "--force", "-C", "sub"]) == (
+        ReleaseOptions(dryRun=True, githubWorkflow=True, workflowFilename="gh-release", force=True),
+        Path("sub"),
+    )
 
-    for badArgv in ([], ["bugfix", "1.2.3"], ["invalid"], ["1.2"], ["--set-version", "2.0.5"], ["resume", "--test"]):
+    for badArgv in (
+        [],
+        ["bugfix", "1.2.3"],
+        ["info", "publish.yml"],
+        ["resume", "publish.yml"],
+        ["github-workflow", "a.yml", "b.yml"],
+        ["invalid"],
+        ["1.2"],
+        ["--set-version", "2.0.5"],
+        ["resume", "--test"],
+        ["bugfix", "--force"],
+        ["info", "--force"],
+        ["resume", "--force"],
+        ["github-workflow", "--test"],
+        ["github-workflow", "--skip-lint"],
+        ["github-workflow", "--no-tag"],
+        ["github-workflow", "--verbose-pypi"],
+    ):
         with pytest.raises(SystemExit):
             parseArgs(badArgv)
 
