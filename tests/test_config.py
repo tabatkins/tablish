@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 
 import kdl
@@ -253,28 +254,32 @@ def test_load_config_invalid_toml_raises(tmp_path: Path) -> None:
 
 
 def test_kdl_full_config_all_keys() -> None:
-    """Verify all configuration keys parse from a standalone tablish.kdl document."""
-    kdlText = (
-        'project-name "kdlpy"\n'
-        + 'semver-file "bikeshed/semver.txt"\n'
-        + 'secrets-file "~/.config/tablish/secrets.json"\n'
-        + 'pypi-secret-key "prod"\n'
-        + 'test-pypi-secret-key "staging"\n'
-        + 'pypi-url "https://upload.example.com/legacy/"\n'
-        + 'test-pypi-url "https://test.example.com/legacy/"\n'
-        + 'build-dirs "build" "dist" "out"\n'
-        + 'lint-command "pytest" "-q"\n'
-        + "check-manifest false\n"
-        + "check-manifest-args\n"
-        + "tag false\n"
-        + 'tag-format "release-{version}"\n'
-        + 'tag-message "Ship {version}"\n'
-        + 'commit-message "Release v{version}"\n'
-        + 'generated-file "pkg/info.txt" {\n'
-        + '    command "git" "log" "-1" "--format=%h"\n'
-        + "}\n"
-        + 'generated-file "pkg/_version.py" template=r#"__version__ = "{version}""#\n'
+    """Verify all configuration keys parse from a standalone KDL 2 tablish.kdl document."""
+    kdlText = textwrap.dedent(
+        """\
+        project-name kdlpy
+        semver-file "bikeshed/semver.txt"
+        secrets-file "~/.config/tablish/secrets.json"
+        pypi-secret-key prod
+        test-pypi-secret-key staging
+        pypi-url "https://upload.example.com/legacy/"
+        test-pypi-url "https://test.example.com/legacy/"
+        build-dirs build dist out
+        lint-command pytest -q
+        check-manifest #false
+        check-manifest-args
+        tag #false
+        tag-format "release-{version}"
+        tag-message "Ship {version}"
+        commit-message "Release v{version}"
+        generated-file "pkg/info.txt" {
+            command git log "-1" "--format=%h"
+        }
+        generated-file "pkg/_version.py" template=#"__version__ = "{version}""#
+        """,
     )
+    # Confirm the fixture is strictly valid KDL 2.
+    kdl.parse(kdlText, kdl.ParseConfig(version=2))
     cfg = parseConfigData(kdlData=kdlText)
     assert cfg.projectName == "kdlpy"
     assert cfg.semverFile == Path("bikeshed/semver.txt")
@@ -320,8 +325,15 @@ def test_kdl_overrides_pyproject_and_preserves_unset_keys() -> None:
             },
         },
     }
-    kdlText = "project-name null\n" + "pypi-url null\n" + 'commit-message "KDL {version}"\n' + "generated-files {}\n"
-    cfg = parseConfigData(pyprojectData, kdl.parse(kdlText))
+    kdlText = textwrap.dedent(
+        """\
+        project-name #null
+        pypi-url #null
+        commit-message "KDL {version}"
+        generated-files {}
+        """,
+    )
+    cfg = parseConfigData(pyprojectData, kdl.parse(kdlText, kdl.ParseConfig(version=2)))
     assert cfg.hasPyproject is True
     assert cfg.hasTablishTable is True
     assert cfg.hasTablishKdl is True
@@ -354,15 +366,15 @@ def test_kdl_overrides_pyproject_and_preserves_unset_keys() -> None:
 @pytest.mark.parametrize(
     ("kdlLine", "expectedEnabled", "expectedCmd"),
     [
-        ("lint-command false", False, None),
-        ("lint-command true", True, None),
-        ("lint-command null", False, None),
+        ("lint-command #false", False, None),
+        ("lint-command #true", True, None),
+        ("lint-command #null", False, None),
         ('lint-command ""', False, None),
         ("lint-command", False, None),
         ("lint-command {}", False, None),
         ('lint-command "sh ./lint"', True, ("sh", "./lint")),
-        ('lint-command "sh" "lint"', True, ("sh", "lint")),
-        ('lint-command {\n    - "pytest"\n    - "-q"\n}', True, ("pytest", "-q")),
+        ("lint-command sh lint", True, ("sh", "lint")),
+        ("lint-command {\n    - pytest\n    - -q\n}", True, ("pytest", "-q")),
     ],
 )
 def test_kdl_lint_command_variants(
@@ -370,7 +382,8 @@ def test_kdl_lint_command_variants(
     expectedEnabled: bool,
     expectedCmd: tuple[str, ...] | None,
 ) -> None:
-    """Verify KDL lint-command accepts booleans, null, empty, strings, argv, and '-' children."""
+    """Verify KDL 2 lint-command accepts booleans, #null, empty, strings, argv, and '-' children."""
+    kdl.parse(kdlLine, kdl.ParseConfig(version=2))
     cfg = parseConfigData(kdlData=kdlLine)
     assert cfg.lintEnabled is expectedEnabled
     assert cfg.lintCommand == expectedCmd
@@ -378,35 +391,38 @@ def test_kdl_lint_command_variants(
 
 def test_kdl_list_forms_and_generated_files_variants() -> None:
     """Verify positional args, '-' child lists, generated-files blocks, and generated-file nodes."""
-    kdlText = (
-        "build-dirs {\n"
-        + '    - "build"\n'
-        + '    - "custom-dist"\n'
-        + "}\n"
-        + "check-manifest-args {}\n"
-        + "generated-files {\n"
-        + '    file "pkg/a.py" template=r#"v = "{version}""#\n'
-        + '    generated-file "pkg/b.txt" {\n'
-        + '        command "git" "log" "-1" "--format=%h"\n'
-        + "    }\n"
-        + '    - "pkg/c.txt" command="echo {version}"\n'
-        + '    "pkg/d.txt" {\n'
-        + "        command {\n"
-        + '            - "git"\n'
-        + '            - "rev-parse"\n'
-        + '            - "HEAD"\n'
-        + "        }\n"
-        + "    }\n"
-        + '    "pkg/e.py" {\n'
-        + '        template "{version}"\n'
-        + "    }\n"
-        + "}\n"
-        + 'generated-file path="pkg/f.txt" template="f-{version}"\n'
-        + "generated-file {\n"
-        + '    path "pkg/g.txt"\n'
-        + '    command "echo g"\n'
-        + "}\n"
+    kdlText = textwrap.dedent(
+        """\
+        build-dirs {
+            - build
+            - custom-dist
+        }
+        check-manifest-args {}
+        generated-files {
+            file "pkg/a.py" template=#"v = "{version}""#
+            generated-file "pkg/b.txt" {
+                command git log "-1" "--format=%h"
+            }
+            - "pkg/c.txt" command="echo {version}"
+            "pkg/d.txt" {
+                command {
+                    - git
+                    - rev-parse
+                    - HEAD
+                }
+            }
+            "pkg/e.py" {
+                template "{version}"
+            }
+        }
+        generated-file path="pkg/f.txt" template="f-{version}"
+        generated-file {
+            path "pkg/g.txt"
+            command "echo g"
+        }
+        """,
     )
+    kdl.parse(kdlText, kdl.ParseConfig(version=2))
     cfg = parseConfigData(kdlData=kdlText)
     assert cfg.buildDirs == ("build", "custom-dist")
     assert not cfg.checkManifestArgs
@@ -421,27 +437,46 @@ def test_kdl_list_forms_and_generated_files_variants() -> None:
     )
 
 
+def test_kdl1_backwards_compatibility() -> None:
+    """Verify legacy KDL 1 syntax remains accepted via kdl-py auto-detection."""
+    kdl1Text = textwrap.dedent(
+        """\
+        project-name "legacy"
+        pypi-url null
+        tag false
+        generated-file "pkg/_version.py" template=r#"__version__ = "{version}""#
+        """,
+    )
+    cfg = parseConfigData(kdlData=kdl1Text)
+    assert cfg.projectName == "legacy"
+    assert cfg.pypiUrl is None
+    assert cfg.tag is False
+    assert cfg.generatedFiles == (
+        GeneratedFileConfig(path=Path("pkg/_version.py"), template='__version__ = "{version}"'),
+    )
+
+
 @pytest.mark.parametrize(
     ("badKdl", "matchPattern"),
     [
-        ('semver_file "semver.txt"', r"Unknown key.*tablish\.kdl"),
-        ("tag true\ntag false", "Duplicate key"),
-        ("(bad)tag true", "Unexpected type annotation"),
-        ('tag true "extra"', "expects exactly one argument"),
-        ('tag true foo="bar"', "does not accept properties"),
-        ('build-dirs "build" {\n    - "dist"\n}', "cannot specify both arguments and child nodes"),
-        ('build-dirs {\n    dir "build"\n}', "Child nodes"),
-        ('generated-files "oops" {}', "does not accept arguments or properties"),
-        ('generated-files {\n    flie "a.txt" template="x"\n}', "Unknown child node 'flie'"),
-        ('generated-file "a.txt" path="b.txt" template="x"', "Duplicate 'path'"),
-        ('generated-file "a.txt" template="x" {\n    template "y"\n}', "Duplicate 'template'"),
-        ('generated-file "a.txt" command="echo hi" template="x"', "exactly one of 'command' or 'template'"),
-        ('generated-file "a.txt"', "exactly one of 'command' or 'template'"),
-        ('generated-file "a.txt" template="x" extra="y"', "Unknown key"),
-        ('generated-file "a.txt" {\n    extra "y"\n}', "Unknown key"),
+        ("semver_file semver.txt", r"Unknown key.*tablish\.kdl"),
+        ("tag #true\ntag #false", "Duplicate key"),
+        ("(bad)tag #true", "Unexpected type annotation"),
+        ("tag #true extra", "expects exactly one argument"),
+        ("tag #true foo=bar", "does not accept properties"),
+        ("build-dirs build {\n    - dist\n}", "cannot specify both arguments and child nodes"),
+        ("build-dirs {\n    dir build\n}", "Child nodes"),
+        ("generated-files oops {}", "does not accept arguments or properties"),
+        ("generated-files {\n    flie a.txt template=x\n}", "Unknown child node 'flie'"),
+        ("generated-file a.txt path=b.txt template=x", "Duplicate 'path'"),
+        ("generated-file a.txt template=x {\n    template y\n}", "Duplicate 'template'"),
+        ('generated-file a.txt command="echo hi" template=x', "exactly one of 'command' or 'template'"),
+        ("generated-file a.txt", "exactly one of 'command' or 'template'"),
+        ("generated-file a.txt template=x extra=y", "Unknown key"),
+        ("generated-file a.txt {\n    extra y\n}", "Unknown key"),
         ('semver-file "../escape.txt"', r"tablish\.kdl.*relative path"),
         ('tag-format "v{ver}"', r"Invalid format template.*tablish\.kdl"),
-        ('tag "not-a-bool"', r"tablish\.kdl.*boolean"),
+        ("tag not-a-bool", r"tablish\.kdl.*boolean"),
         ("invalid [kdl", "Error parsing"),
     ],
 )
@@ -463,7 +498,7 @@ def test_load_config_kdl_from_disk(tmp_path: Path) -> None:
     assert emptyCfg.semverFile == Path(DEFAULT_SEMVER_FILE)
 
     # Standalone tablish.kdl with values
-    kdlPath.write_text('project-name "solo"\nsemver-file "VERSION"\ntag false\n', encoding="utf-8")
+    kdlPath.write_text("project-name solo\nsemver-file VERSION\ntag #false\n", encoding="utf-8")
     soloCfg = loadConfig(tmp_path)
     assert soloCfg.hasPyproject is False
     assert soloCfg.hasTablishKdl is True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import string
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -137,29 +138,31 @@ def renderGithubReleaseWorkflow(tagFormat: str = DEFAULT_TAG_FORMAT) -> str:
     """Render a GitHub Actions workflow YAML file that creates GitHub Releases on semver tags."""
     tagPattern = tagFormatToGithubPattern(tagFormat)
     quotedPattern = _quoteYamlSingle(tagPattern)
-    return (
-        f"{GITHUB_WORKFLOW_HEADER} (https://github.com/tabatkins/tablish)\n"
-        + "name: GitHub Release\n"
-        + "\n"
-        + "on:\n"
-        + "  push:\n"
-        + "    tags:\n"
-        + f"      - {quotedPattern}\n"
-        + "\n"
-        + "permissions: {}\n"
-        + "\n"
-        + "jobs:\n"
-        + "  release:\n"
-        + "    name: Create GitHub Release\n"
-        + "    runs-on: ubuntu-latest\n"
-        + "    permissions:\n"
-        + "      contents: write\n"
-        + "    steps:\n"
-        + "      - name: Create GitHub Release\n"
-        + "        env:\n"
-        + "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"
-        + "          GH_REPO: ${{ github.repository }}\n"
-        + '        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes\n'
+    return textwrap.dedent(
+        f"""\
+        {GITHUB_WORKFLOW_HEADER} (https://github.com/tabatkins/tablish)
+        name: GitHub Release
+
+        on:
+          push:
+            tags:
+              - {quotedPattern}
+
+        permissions: {{}}
+
+        jobs:
+          release:
+            name: Create GitHub Release
+            runs-on: ubuntu-latest
+            permissions:
+              contents: write
+            steps:
+              - name: Create GitHub Release
+                env:
+                  GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+                  GH_REPO: ${{{{ github.repository }}}}
+                run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+        """,
     )
 
 

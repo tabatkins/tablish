@@ -97,21 +97,21 @@ commit-message = "Bump semver to {version}"
 
 ### `tablish.kdl`
 
-Top-level nodes in `tablish.kdl` use the same key names as `[tool.tablish]`:
+Top-level nodes in `tablish.kdl` use the same key names as `[tool.tablish]` (using KDL 2 syntax; KDL 1 is also accepted):
 
 ```kdl
-project-name "myproject"            // set "" or null to disable remote/dir match
-semver-file "semver.txt"
-secrets-file "secrets.json"
+project-name myproject              // set "" or #null to disable remote/dir match
+semver-file semver.txt
+secrets-file secrets.json
 pypi-secret-key "pypi.org release key"
 test-pypi-secret-key "test.pypi.org release key"
-pypi-url null                       // optional custom repository URL (or "" / null for default PyPI)
+pypi-url #null                      // optional custom repository URL (or "" / #null for default PyPI)
 test-pypi-url "https://test.pypi.org/legacy/"
-build-dirs "build" "dist"           // positional args, child `- "dir"` nodes, or empty for []
-lint-command "sh" "lint"            // argv args, single shell string, or false / null to disable
-check-manifest true
-check-manifest-args "--no-build-isolation"
-tag true
+build-dirs build dist               // positional args, child `- dir` nodes, or empty for []
+lint-command sh lint                // argv args, single shell string, or #false / #null to disable
+check-manifest #true
+check-manifest-args --no-build-isolation
+tag #true
 tag-format "v{version}"
 tag-message "Release {version}"
 commit-message "Bump semver to {version}"
@@ -135,14 +135,14 @@ In `tablish.kdl`, generated files can be written as repeated top-level `generate
 
 ```kdl
 generated-file "mypkg/version-info.txt" {
-    command "git" "log" "-1" "--format=mypkg version %h, updated %cd"
+    command git log "-1" "--format=mypkg version %h, updated %cd"
 }
 generated-file "mypkg/_version.py" template="__version__ = \"{version}\"\n"
 
 // Or grouped in a block (use an empty `generated-files {}` to clear entries from pyproject.toml):
 generated-files {
     file "mypkg/version-info.txt" {
-        command "git" "log" "-1" "--format=mypkg version %h, updated %cd"
+        command git log "-1" "--format=mypkg version %h, updated %cd"
     }
     "mypkg/_version.py" template="__version__ = \"{version}\"\n"
 }

@@ -345,13 +345,18 @@ def test_in_project_root_checks_git_and_name(tmp_path: Path) -> None:
 
 def test_dry_run_builds_validates_and_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Dry runs build and validate artifacts while rolling back version and generated files."""
-    pyproject = (
-        '[project]\nname = "demo"\n\n'
-        + "[tool.tablish]\n"
-        + 'project-name = "demo"\n\n'
-        + "[[tool.tablish.generated-files]]\n"
-        + 'path = "generated/version.py"\n'
-        + "template = '__version__ = \"{version}\"\\n'\n"
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "demo"
+
+        [tool.tablish]
+        project-name = "demo"
+
+        [[tool.tablish.generated-files]]
+        path = "generated/version.py"
+        template = '__version__ = "{version}"\\n'
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, pyprojectBody=pyproject)
     logPath = _installFakeTooling(monkeypatch, tmp_path)
@@ -387,16 +392,21 @@ def test_full_release_commits_tags_pushes_and_writes_generated_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Full releases upload, commit version and generated files, tag, and push to origin."""
-    pyproject = (
-        '[project]\nname = "demo"\n\n'
-        + "[tool.tablish]\n"
-        + 'project-name = "demo"\n'
-        + 'commit-message = "Release {version}"\n'
-        + 'tag-format = "rel-{version}"\n'
-        + 'tag-message = "Tagged {version}"\n\n'
-        + "[[tool.tablish.generated-files]]\n"
-        + 'path = "version_info.txt"\n'
-        + 'command = ["git", "log", "-1", "--format=rev %h"]\n'
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "demo"
+
+        [tool.tablish]
+        project-name = "demo"
+        commit-message = "Release {version}"
+        tag-format = "rel-{version}"
+        tag-message = "Tagged {version}"
+
+        [[tool.tablish.generated-files]]
+        path = "version_info.txt"
+        command = ["git", "log", "-1", "--format=rev %h"]
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, pyprojectBody=pyproject)
     (repo / "secrets.json").write_text(json.dumps({"pypi.org release key": "pypi-live-token"}), encoding="utf-8")
@@ -647,11 +657,15 @@ def test_secrets_file_must_be_gitignored(tmp_path: Path, monkeypatch: pytest.Mon
     secretsPath.unlink()
 
     # External secrets-file outside the repository does not require gitignore
-    pyproject = (
-        '[project]\nname = "demo"\n\n'
-        + "[tool.tablish]\n"
-        + 'project-name = "demo"\n'
-        + f'secrets-file = "{externalSecrets.as_posix()}"\n'
+    pyproject = textwrap.dedent(
+        f"""\
+        [project]
+        name = "demo"
+
+        [tool.tablish]
+        project-name = "demo"
+        secrets-file = "{externalSecrets.as_posix()}"
+        """,
     )
     (repo / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     _git(repo, "add", "pyproject.toml")
@@ -711,15 +725,21 @@ def test_info_command_metadata_and_formatting(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Inspect explicit, inferred, defaulted, and CLI-overridden metadata with and without color."""
-    pyproject = (
-        '[project]\nname = "inferred-pkg"\n\n'
-        + "[tool.setuptools.dynamic]\n"
-        + 'version = {file = "semver.txt"}\n\n'
-        + "[tool.tablish]\n"
-        + 'commit-message = "Ship {version}"\n\n'
-        + "[[tool.tablish.generated-files]]\n"
-        + 'path = "pkg/_version.py"\n'
-        + "template = '__version__ = \"{version}\"'\n"
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "inferred-pkg"
+
+        [tool.setuptools.dynamic]
+        version = {file = "semver.txt"}
+
+        [tool.tablish]
+        commit-message = "Ship {version}"
+
+        [[tool.tablish.generated-files]]
+        path = "pkg/_version.py"
+        template = '__version__ = "{version}"'
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, name="inferred-pkg", pyprojectBody=pyproject)
     (repo / "secrets.json").write_text(
@@ -836,13 +856,18 @@ def test_resume_after_git_commit_failure_and_multi_step_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resume across commit failure (pre-commit hook) followed by push failure and final success."""
-    pyproject = (
-        '[project]\nname = "hookdemo"\n\n'
-        + "[tool.tablish]\n"
-        + 'project-name = "hookdemo"\n\n'
-        + "[[tool.tablish.generated-files]]\n"
-        + 'path = "generated/version.txt"\n'
-        + 'template = "{version}"\n'
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "hookdemo"
+
+        [tool.tablish]
+        project-name = "hookdemo"
+
+        [[tool.tablish.generated-files]]
+        path = "generated/version.txt"
+        template = "{version}"
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, name="hookdemo", pyprojectBody=pyproject, withRemote=False)
     (repo / "secrets.json").write_text(json.dumps({"pypi.org release key": "pypi-live"}), encoding="utf-8")
@@ -959,13 +984,18 @@ def test_version_write_rollback_and_post_upload_cleanup_failure_resumes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Roll back earlier generated files if writing semver fails, and save git resume state before cleanup."""
-    pyproject = (
-        '[project]\nname = "windowdemo"\n\n'
-        + "[tool.tablish]\n"
-        + 'project-name = "windowdemo"\n\n'
-        + "[[tool.tablish.generated-files]]\n"
-        + 'path = "generated/version.txt"\n'
-        + 'template = "{version}"\n'
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "windowdemo"
+
+        [tool.tablish]
+        project-name = "windowdemo"
+
+        [[tool.tablish.generated-files]]
+        path = "generated/version.txt"
+        template = "{version}"
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, name="windowdemo", pyprojectBody=pyproject)
     (repo / "secrets.json").write_text(json.dumps({"pypi.org release key": "pypi-live"}), encoding="utf-8")
@@ -1031,21 +1061,30 @@ def test_tablish_kdl_overrides_pyproject_in_info_and_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify tablish.kdl overrides pyproject.toml in both `tablish info` and full releases."""
-    pyproject = (
-        '[project]\nname = "kdldemo"\n\n'
-        + "[tool.setuptools.dynamic]\n"
-        + 'version = {file = "semver.txt"}\n\n'
-        + "[tool.tablish]\n"
-        + 'commit-message = "From TOML {version}"\n'
-        + 'tag-message = "TOML tag {version}"\n'
+    pyproject = textwrap.dedent(
+        """\
+        [project]
+        name = "kdldemo"
+
+        [tool.setuptools.dynamic]
+        version = {file = "semver.txt"}
+
+        [tool.tablish]
+        commit-message = "From TOML {version}"
+        tag-message = "TOML tag {version}"
+        """,
     )
     repo, _ = _createSampleRepo(tmp_path, name="kdldemo", pyprojectBody=pyproject)
     (repo / "tablish.kdl").write_text(
-        'commit-message "From KDL {version}"\n'
-        + 'tag-format "kdl-{version}"\n'
-        + "generated-files {\n"
-        + '    "generated/version.py" template=r#"__version__ = "{version}""#\n'
-        + "}\n",
+        textwrap.dedent(
+            """\
+            commit-message "From KDL {version}"
+            tag-format "kdl-{version}"
+            generated-files {
+                "generated/version.py" template=#"__version__ = "{version}""#
+            }
+            """,
+        ),
         encoding="utf-8",
     )
     _git(repo, "add", "tablish.kdl")
@@ -1086,7 +1125,7 @@ def test_standalone_tablish_kdl_without_pyproject(
     """Allow projects configured purely with tablish.kdl (no pyproject.toml) to inspect and dry-run."""
     repo, _ = _createSampleRepo(tmp_path, name="kdlonly", withRemote=False)
     (repo / "pyproject.toml").unlink()
-    (repo / "tablish.kdl").write_text('project-name "kdlonly"\nlint-command false\n', encoding="utf-8")
+    (repo / "tablish.kdl").write_text("project-name kdlonly\nlint-command #false\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "Switch to standalone tablish.kdl")
     _installFakeTooling(monkeypatch, tmp_path)

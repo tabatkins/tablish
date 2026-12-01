@@ -200,7 +200,7 @@ def test_create_github_workflow_dry_run_create_force_and_info(tmp_path: Path) ->
 def test_create_github_workflow_custom_tag_format_kdl_and_tag_disabled(tmp_path: Path) -> None:
     """Derive the tag filter from tablish.kdl tag-format and warn when tagging is disabled."""
     repo = _initProject(tmp_path, name="customtags")
-    (repo / "tablish.kdl").write_text('tag false\ntag-format "release-{version}"\n', encoding="utf-8")
+    (repo / "tablish.kdl").write_text('tag #false\ntag-format "release-{version}"\n', encoding="utf-8")
 
     messages: list[str] = []
     result = createGithubReleaseWorkflow(

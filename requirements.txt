@@ -1,4 +1,4 @@
 build
 check-manifest
-kdl-py
+kdl-py>=1.5.1
 twine
