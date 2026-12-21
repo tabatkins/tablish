@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - "dependabot/**"
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          python-version: '3.14'
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Check formatting with black
+        run: uv run --no-sync black --check .
+      - name: Lint with ruff
+        run: uv run --no-sync ruff check .
+      - name: Type-check with mypy
+        run: uv run --no-sync mypy .
+      - name: Lint with pylint
+        run: uv run --no-sync pylint tablish tests/*.py
+      - name: Run tests
+        run: uv run --no-sync pytest
+
+  build:
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version:
+          - '3.12'
+          - '3.14'
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv (Python ${{ matrix.python-version }})
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - name: Build and install package
+        shell: bash
+        run: |
+          uv build
+          uv tool install dist/*.whl
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Smoke-test installed wheel
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          REPO_DIR: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          tablish --version
+          tablish info -C "$REPO_DIR"
+          tablish bugfix --dry-run --skip-lint -C "$REPO_DIR"
+          if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
+            echo "ERROR: Dry run left working tree dirty:" >&2
+            git -C "$REPO_DIR" status --porcelain >&2
+            exit 1
+          fi
