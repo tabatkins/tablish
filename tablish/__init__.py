@@ -61,6 +61,7 @@ from .release import (
 )
 from .version import (
     findUvLockRootPackage as findUvLockRootPackage,
+    getPackageVersion as getPackageVersion,
     isPyprojectVersionFile as isPyprojectVersionFile,
     readVersionFromFile as readVersionFromFile,
     renderUpdatedUvLock as renderUpdatedUvLock,
@@ -116,6 +117,7 @@ __all__ = [
     "findUvLockRootPackage",
     "formatReleaseMetadata",
     "getDirtyFiles",
+    "getPackageVersion",
     "gitTagExists",
     "inProjectRoot",
     "isGitIgnored",

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.metadata
+import json
 import re
 import tomllib
 from pathlib import Path
 
-from . import t
+from . import git, t
 from .config import ReleaseError
 
 _PYPROJECT_NAME: t.Final[str] = "pyproject.toml"
@@ -267,3 +270,57 @@ def renderUpdatedUvLock(lockContent: str, newVersion: str) -> str | None:
         msg = f"Updated uv.lock, but verified root package version was {verified!r} instead of {(rootName, newVersion)!r}."
         raise ReleaseError(msg)
     return updated
+
+
+def _readDirectUrl(dist: importlib.metadata.Distribution) -> dict[str, object] | None:
+    """Parse PEP 610 direct_url.json from an installed distribution, if present."""
+    rawText = dist.read_text("direct_url.json")
+    if not rawText:
+        return None
+    try:
+        parsed = json.loads(rawText)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _appendDevSuffix(version: str, repoRoot: Path) -> str:
+    """Append `-dev` (plus `+<short-sha>` when inside a git repo) to a local version string."""
+    headSha = git.gitCommitHash(repoRoot, "HEAD")
+    if headSha:
+        return f"{version}-dev+{headSha[:7]}"
+    return f"{version}-dev"
+
+
+def getPackageVersion(repoRoot: Path | None = None) -> str:
+    """Return tablish's version, reading live pyproject.toml and appending `-dev+<sha>` for editable installs."""
+    resolvedRoot = repoRoot if repoRoot is not None else Path(__file__).resolve().parent.parent
+    try:
+        dist = importlib.metadata.distribution("tablish")
+    except importlib.metadata.PackageNotFoundError:
+        pyprojectFile = resolvedRoot / _PYPROJECT_NAME
+        if pyprojectFile.is_file():
+            try:
+                liveVersion = readVersionFromFile(pyprojectFile, isPyproject=True)
+            except ReleaseError:
+                return "0.0.0"
+            return _appendDevSuffix(liveVersion, resolvedRoot)
+        semverFile = resolvedRoot / "semver.txt"
+        if semverFile.is_file():
+            return semverFile.read_text(encoding="utf-8").strip()
+        return "0.0.0"
+
+    version = dist.version
+    directUrl = _readDirectUrl(dist)
+    if directUrl is not None:
+        dirInfo = directUrl.get("dir_info")
+        vcsInfo = directUrl.get("vcs_info")
+        if isinstance(dirInfo, dict) and dirInfo.get("editable"):
+            pyprojectFile = resolvedRoot / _PYPROJECT_NAME
+            if pyprojectFile.is_file():
+                with contextlib.suppress(ReleaseError):
+                    version = readVersionFromFile(pyprojectFile, isPyproject=True)
+            return _appendDevSuffix(version, resolvedRoot)
+        if isinstance(vcsInfo, dict) and isinstance(commitId := vcsInfo.get("commit_id"), str) and commitId:
+            return f"{version}+git.{commitId[:7]}"
+    return version

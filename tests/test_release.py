@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -20,6 +21,8 @@ from tablish import (
     createRelease,
     ensureSecretsGitIgnored,
     formatReleaseMetadata,
+    getPackageVersion,
+    git as gitMod,
     inProjectRoot,
     isGitIgnored,
     loadPendingRelease,
@@ -1432,3 +1435,46 @@ def test_uv_build_tool_fallback_and_explicit_uv_required(
     )
     with pytest.raises(ReleaseError, match=r"Missing required release tool.*uv"):
         createRelease(ReleaseOptions(bump="bugfix", dryRun=True, skipLint=True), projectRoot=repo)
+
+
+def test_get_package_version_live_editable_and_pep610(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read live pyproject.toml version with -dev+<sha> for editable installs and plain version for PyPI."""
+
+    class _FakeDist:
+        def __init__(self, version: str, directUrl: str | None) -> None:
+            self.version = version
+            self._directUrl = directUrl
+
+        def read_text(self, filename: str) -> str | None:
+            """Return the mocked direct_url.json text when requested."""
+            return self._directUrl if filename == "direct_url.json" else None
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "tablish"\nversion = "1.4.0"\n', encoding="utf-8")
+
+    # PyPI wheel install (no direct_url.json) uses dist.version directly.
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda _name: _FakeDist("1.3.0", None))
+    assert getPackageVersion(repoRoot=tmp_path) == "1.3.0"
+
+    # Editable install reads live pyproject.toml (1.4.0, even though dist metadata is stale 1.3.0) + -dev+<sha>.
+    editableJson = json.dumps({"url": f"file://{tmp_path}", "dir_info": {"editable": True}})
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda _name: _FakeDist("1.3.0", editableJson))
+    monkeypatch.setattr(gitMod, "gitCommitHash", lambda _root, _rev: "abcdef1234567890")
+    assert getPackageVersion(repoRoot=tmp_path) == "1.4.0-dev+abcdef1"
+
+    # Editable install outside a git repo falls back to -dev without hash.
+    monkeypatch.setattr(gitMod, "gitCommitHash", lambda _root, _rev: None)
+    assert getPackageVersion(repoRoot=tmp_path) == "1.4.0-dev"
+
+    # Direct VCS (git+https://...) install appends +git.<short-sha>.
+    vcsJson = json.dumps({"url": "https://github.com/tabatkins/tablish.git", "vcs_info": {"commit_id": "9876543210"}})
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda _name: _FakeDist("1.3.0", vcsJson))
+    assert getPackageVersion(repoRoot=tmp_path) == "1.3.0+git.9876543"
+
+    # Uninstalled checkout falls back to live pyproject.toml + -dev+<sha>.
+    def _raiseNotFound(_name: str) -> object:
+        msg = "tablish"
+        raise importlib.metadata.PackageNotFoundError(msg)
+
+    monkeypatch.setattr(importlib.metadata, "distribution", _raiseNotFound)
+    monkeypatch.setattr(gitMod, "gitCommitHash", lambda _root, _rev: "fedcba9876543210")
+    assert getPackageVersion(repoRoot=tmp_path) == "1.4.0-dev+fedcba9"

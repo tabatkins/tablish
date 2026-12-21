@@ -109,7 +109,10 @@ def gitTagExists(projectRoot: Path, tagName: str) -> bool:
 
 def gitCommitHash(projectRoot: Path, rev: str) -> str | None:
     """Resolve a git revision to its full commit SHA, or None if unavailable."""
-    result = _runGit(projectRoot, "rev-parse", "--verify", "--quiet", rev)
+    try:
+        result = _runGit(projectRoot, "rev-parse", "--verify", "--quiet", rev)
+    except OSError:
+        return None
     if result.returncode != 0:
         return None
     sha = result.stdout.strip()
