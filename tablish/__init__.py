@@ -10,6 +10,7 @@ from .cli import (
 )
 from .config import (
     DEFAULT_BUILD_DIRS as DEFAULT_BUILD_DIRS,
+    DEFAULT_BUILD_TOOL as DEFAULT_BUILD_TOOL,
     DEFAULT_CHECK_MANIFEST_ARGS as DEFAULT_CHECK_MANIFEST_ARGS,
     DEFAULT_COMMIT_MESSAGE as DEFAULT_COMMIT_MESSAGE,
     DEFAULT_PYPI_SECRET_KEY as DEFAULT_PYPI_SECRET_KEY,
@@ -50,11 +51,20 @@ from .release import (
     cleanBuildArtifacts as cleanBuildArtifacts,
     createRelease as createRelease,
     findToolCommand as findToolCommand,
+    findUvCommand as findUvCommand,
     loadPyPiToken as loadPyPiToken,
     parseSemver as parseSemver,
+    resolveBuildToolCommand as resolveBuildToolCommand,
     resolveSecretsPath as resolveSecretsPath,
     resumeRelease as resumeRelease,
     runCommand as runCommand,
+)
+from .version import (
+    findUvLockRootPackage as findUvLockRootPackage,
+    isPyprojectVersionFile as isPyprojectVersionFile,
+    readVersionFromFile as readVersionFromFile,
+    renderUpdatedUvLock as renderUpdatedUvLock,
+    renderUpdatedVersionContent as renderUpdatedVersionContent,
 )
 from .workflow import (
     DEFAULT_GITHUB_WORKFLOW_DIR as DEFAULT_GITHUB_WORKFLOW_DIR,
@@ -70,6 +80,7 @@ from .workflow import (
 
 __all__ = [
     "DEFAULT_BUILD_DIRS",
+    "DEFAULT_BUILD_TOOL",
     "DEFAULT_CHECK_MANIFEST_ARGS",
     "DEFAULT_COMMIT_MESSAGE",
     "DEFAULT_GITHUB_WORKFLOW_DIR",
@@ -101,11 +112,14 @@ __all__ = [
     "ensureSecretsGitIgnored",
     "findGithubWorkflows",
     "findToolCommand",
+    "findUvCommand",
+    "findUvLockRootPackage",
     "formatReleaseMetadata",
     "getDirtyFiles",
     "gitTagExists",
     "inProjectRoot",
     "isGitIgnored",
+    "isPyprojectVersionFile",
     "loadConfig",
     "loadPendingRelease",
     "loadPyPiToken",
@@ -113,7 +127,11 @@ __all__ = [
     "parseArgs",
     "parseConfigData",
     "parseSemver",
+    "readVersionFromFile",
     "renderGithubReleaseWorkflow",
+    "renderUpdatedUvLock",
+    "renderUpdatedVersionContent",
+    "resolveBuildToolCommand",
     "resolveSecretsPath",
     "resolveWorkflowPath",
     "resumeRelease",

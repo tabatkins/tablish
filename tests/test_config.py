@@ -525,3 +525,67 @@ def test_load_config_kdl_from_disk(tmp_path: Path) -> None:
     kdlPath.write_text('tag "unterminated\n', encoding="utf-8")
     with pytest.raises(ReleaseError, match="Error loading"):
         loadConfig(tmp_path)
+
+
+def test_infer_uv_build_project_defaults() -> None:
+    """Infer pyproject.toml version, uv build tool, and disabled check-manifest for uv_build repos."""
+    cfg = parseConfigData(
+        {
+            "build-system": {"requires": ["uv_build>=0.14.0,<0.15.0"], "build-backend": "uv_build"},
+            "project": {"name": "uvpkg", "version": "1.2.3"},
+        },
+    )
+    assert cfg.projectName == "uvpkg"
+    assert cfg.semverFile == Path("pyproject.toml")
+    assert cfg.sourceOf("semver-file") == "inferred"
+    assert cfg.inferredOrigin("semver-file") == "[project].version"
+    assert cfg.buildTool == "uv"
+    assert cfg.sourceOf("build-tool") == "inferred"
+    assert cfg.inferredOrigin("build-tool") == "[build-system].build-backend"
+    assert cfg.checkManifest is False
+    assert cfg.sourceOf("check-manifest") == "inferred"
+    assert cfg.inferredOrigin("check-manifest") == "[build-system].build-backend"
+
+
+def test_infer_setuptools_with_uv_table_and_other_backends() -> None:
+    """Keep check-manifest enabled for setuptools (even with [tool.uv]) and disable for other backends."""
+    setuptoolsWithUv = parseConfigData(
+        {
+            "build-system": {"requires": ["setuptools>=77.0"], "build-backend": "setuptools.build_meta"},
+            "project": {"name": "hybrid", "dynamic": ["version"]},
+            "tool": {
+                "setuptools": {"dynamic": {"version": {"file": ["pkg/semver.txt"]}}},
+                "uv": {"add-bounds": "major"},
+            },
+        },
+    )
+    assert setuptoolsWithUv.semverFile == Path("pkg/semver.txt")
+    assert setuptoolsWithUv.inferredOrigin("semver-file") == "[tool.setuptools.dynamic].version.file"
+    assert setuptoolsWithUv.buildTool == "uv"
+    assert setuptoolsWithUv.inferredOrigin("build-tool") == "[tool.uv]"
+    assert setuptoolsWithUv.checkManifest is True
+    assert setuptoolsWithUv.sourceOf("check-manifest") == "default"
+
+    hatchCfg = parseConfigData(
+        {
+            "build-system": {"requires": ["hatchling"], "build-backend": "hatchling.build"},
+            "project": {"name": "hatchpkg", "version": "0.1.0"},
+        },
+    )
+    assert hatchCfg.semverFile == Path("pyproject.toml")
+    assert hatchCfg.buildTool == "build"
+    assert hatchCfg.checkManifest is False
+    assert hatchCfg.inferredOrigin("check-manifest") == "[build-system].build-backend"
+
+
+def test_explicit_build_tool_and_validation() -> None:
+    """Support explicit build-tool in pyproject.toml and tablish.kdl and reject unknown values."""
+    assert parseConfigData({"tool": {"tablish": {"build-tool": "uv"}}}).buildTool == "uv"
+    assert parseConfigData({"tool": {"tablish": {"build-tool": "build"}}}).buildTool == "build"
+    assert parseConfigData({"tool": {"tablish": {"build-tool": "auto"}}}).buildTool == "auto"
+    assert parseConfigData(kdlData="build-tool uv\n").buildTool == "uv"
+
+    with pytest.raises(ReleaseError, match="build-tool"):
+        parseConfigData({"tool": {"tablish": {"build-tool": "poetry"}}})
+    with pytest.raises(ReleaseError, match="build-tool"):
+        parseConfigData(kdlData="build-tool flit\n")

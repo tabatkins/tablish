@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final, Literal, Protocol
 
+type BuildTool = Literal["auto", "uv", "build"]
 type BumpType = Literal["break", "feature", "bugfix", "major", "minor", "patch"]
 type ConfigSource = Literal["explicit", "inferred", "default"]
 type MetadataSource = Literal["explicit", "inferred", "default", "cli", "derived"]
@@ -23,6 +24,7 @@ class SupportsIsatty(Protocol):
 
 __all__ = [
     "Any",
+    "BuildTool",
     "BumpType",
     "Callable",
     "ConfigSource",

@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
 
 [project]
 name = "tablish"
-dynamic = ["version"]
+version = "1.2.2"
 description = "Release automation CLI for publishing Python packages to PyPI"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,10 +14,10 @@ authors = [
     {name = "Tab Atkins-Bittner"},
 ]
 dependencies = [
-    "build",
-    "check-manifest",
-    "kdl-py>=1.5.1",
-    "twine",
+    "build>=1.6.1,<2.0.0",
+    "check-manifest>=0.51,<0.52",
+    "kdl-py>=1.5.1,<2.0.0",
+    "twine>=7.0.0,<8.0.0",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -38,15 +38,20 @@ Repository = "https://github.com/tabatkins/tablish"
 [project.scripts]
 tablish = "tablish.cli:main"
 
-[tool.setuptools.dynamic]
-version = {file = "semver.txt"}
+[dependency-groups]
+dev = [
+    "black>=26.12.0,<27.0.0",
+    "mypy>=2.5.0,<3.0.0",
+    "pylint>=4.2.1,<5.0.0",
+    "pytest>=9.2.0,<10.0.0",
+    "ruff>=0.17.8,<0.18.0",
+]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["tablish*"]
+[tool.uv]
+add-bounds = "major"
 
-[tool.setuptools.package-data]
-tablish = ["py.typed"]
+[tool.uv.build-backend]
+module-root = ""
 
 [tool.black]
 line-length = 120
@@ -140,13 +145,3 @@ allow-multiline = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-
-[tool.check-manifest]
-ignore = [
-    "CONTRIBUTING.md",
-    "lint",
-    "mypy.ini",
-    "requirements-dev.txt",
-    "requirements.txt",
-    "tests/**",
-]

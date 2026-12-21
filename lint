@@ -1,3 +1,17 @@
 #! /bin/sh
+set -e
 
-echo "¶ Running ruff..." && ruff check --fix . && echo "¶ Running black..." && black . && echo "¶ Running mypy..." && mypy . && echo "¶ Running pylint..." && pylint tablish tests/*.py && echo "¶ Checking MANIFEST.in..." && check-manifest --no-build-isolation && echo "¶ Running tests..." && python -m pytest && echo "✔ All lints passed!"
+uv sync --frozen --quiet
+echo "¶ Running ruff..."
+uv run --no-sync ruff check --fix .
+echo "¶ Running black..."
+uv run --no-sync black .
+echo "¶ Running ruff again (just in case)..."
+uv run --no-sync ruff check --fix .
+echo "¶ Running mypy..."
+uv run --no-sync mypy .
+echo "¶ Running pylint..."
+uv run --no-sync pylint tablish tests/*.py
+echo "¶ Running tests..."
+uv run --no-sync pytest
+echo "✔ All lints passed!"

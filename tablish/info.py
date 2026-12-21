@@ -6,7 +6,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import git, pending, release, t
+from . import git, pending, release, t, version as versionMod
 from .config import TABLISH_KDL_FILENAME, ReleaseError, TablishConfig, loadConfig
 from .workflow import findGithubWorkflows
 
@@ -61,14 +61,25 @@ def _describeCurrentVersion(root: Path, semverFile: Path) -> MetadataItem:
     if not semverPath.is_file():
         return MetadataItem("Project", "current-version", f"missing ({semverDisplay})", "derived", status="error")
 
-    rawVersion = semverPath.read_text(encoding="utf-8").strip()
+    isPyproject = versionMod.isPyprojectVersionFile(semverFile)
     try:
+        rawVersion = versionMod.readVersionFromFile(semverPath, isPyproject=isPyproject)
         major, minor, patch = release.parseSemver(rawVersion)
-    except ReleaseError:
+    except ReleaseError as exc:
+        if isPyproject:
+            return MetadataItem(
+                "Project",
+                "current-version",
+                f"invalid ({exc})",
+                "derived",
+                f"from {semverDisplay}",
+                status="error",
+            )
+        rawText = semverPath.read_text(encoding="utf-8").strip()
         return MetadataItem(
             "Project",
             "current-version",
-            f"invalid ({rawVersion!r})",
+            f"invalid ({rawText!r})",
             "derived",
             f"from {semverDisplay}",
             status="error",
@@ -168,6 +179,27 @@ def _collectProjectMetadata(
     items.append(_configItem(config, "Project", "semver-file", config.semverFile.as_posix()))
     items.append(_describeCurrentVersion(root, config.semverFile))
 
+    uvLockPath = root / "uv.lock"
+    if uvLockPath.is_file():
+        try:
+            rootPkg = versionMod.findUvLockRootPackage(uvLockPath.read_text(encoding="utf-8"))
+        except ReleaseError as exc:
+            items.append(MetadataItem("Project", "uv.lock", f"invalid ({exc})", "derived", status="error"))
+        else:
+            if rootPkg is not None:
+                pkgName, pkgVersion = rootPkg
+                items.append(
+                    MetadataItem(
+                        "Project",
+                        "uv.lock",
+                        f"present ({pkgName} {pkgVersion}; synced on bump)",
+                        "derived",
+                        status="ok",
+                    ),
+                )
+            else:
+                items.append(MetadataItem("Project", "uv.lock", "present (no root package entry)", "derived"))
+
     isValidRepo = git.inProjectRoot(root, config.projectName)
     items.append(_describeGitRepo(root, config.projectName, isValidRepo=isValidRepo))
     return (items, isValidRepo)
@@ -246,10 +278,16 @@ def _collectChecksMetadata(
     buildDirsDisplay = ", ".join(config.buildDirs) if config.buildDirs else "(none)"
     items.append(_configItem(config, section, "build-dirs", buildDirsDisplay))
 
+    buildToolName, buildCmd = release.resolveBuildToolCommand(config, root)
+    if config.sourceOf("build-tool") == "default" and buildToolName == "uv" and (root / "uv.lock").is_file():
+        items.append(MetadataItem(section, "build-tool", "uv", "inferred", "uv.lock"))
+    else:
+        items.append(_configItem(config, section, "build-tool", config.buildTool))
+
     runLint = not opts.skipLint and config.lintEnabled
     needCheckManifest = not runLint and config.checkManifest
     toolChecks: list[tuple[str, bool]] = [
-        ("build", release.findToolCommand("build", "pyproject-build") is not None),
+        (buildToolName, buildCmd is not None),
         ("twine", release.findToolCommand("twine", "twine") is not None),
     ]
     if needCheckManifest:

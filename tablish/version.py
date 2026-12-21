@@ -1,0 +1,269 @@
+"""Version parsing, bumping, and surgical TOML / uv.lock updating helpers for tablish."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+from . import t
+from .config import ReleaseError
+
+_PYPROJECT_NAME: t.Final[str] = "pyproject.toml"
+_ROOT_LOCK_SOURCES: t.Final[tuple[dict[str, str], ...]] = (
+    {"editable": "."},
+    {"virtual": "."},
+    {"directory": "."},
+)
+
+_TABLE_HEADER_RE: t.Final[re.Pattern[str]] = re.compile(r"^\s*(\[\[?)([^\[\]#]+?)\]\]?\s*(?:#.*)?$")
+_VERSION_ASSIGN_RE: t.Final[re.Pattern[str]] = re.compile(
+    r'^(\s*version\s*=\s*)(["\'])([^"\'\r\n]*)\2(\s*(?:#.*)?)$',
+)
+_ROOT_SOURCE_RE: t.Final[re.Pattern[str]] = re.compile(
+    r'^\s*source\s*=\s*\{\s*(?:editable|virtual|directory)\s*=\s*(["\'])\.\1\s*\}\s*(?:#.*)?$',
+)
+
+
+def parseSemver(s: str) -> t.Semver:
+    """Parse a MAJOR.MINOR.PATCH version string into a 3-tuple of ints."""
+    parts = s.strip().split(".")
+    if len(parts) != 3:
+        msg = f"Invalid semver '{s.strip()}': expected MAJOR.MINOR.PATCH."
+        raise ReleaseError(msg)
+    try:
+        major, minor, patch = (int(part) for part in parts)
+    except ValueError as exc:
+        msg = f"Invalid semver '{s.strip()}': version components must be integers."
+        raise ReleaseError(msg) from exc
+    if major < 0 or minor < 0 or patch < 0:
+        msg = f"Invalid semver '{s.strip()}': version components must be non-negative."
+        raise ReleaseError(msg)
+    return (major, minor, patch)
+
+
+def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
+    """Return the bumped semantic version string."""
+    major, minor, patch = semver
+    if bumpType in ("break", "major"):
+        return f"{major + 1}.0.0"
+    if bumpType in ("feature", "minor"):
+        return f"{major}.{minor + 1}.0"
+    if bumpType in ("bugfix", "patch"):
+        return f"{major}.{minor}.{patch + 1}"
+    msg = f"Unknown bump type: {bumpType}"
+    raise ReleaseError(msg)
+
+
+def isPyprojectVersionFile(semverFile: Path) -> bool:
+    """Return True if semverFile points at the project root's pyproject.toml."""
+    return semverFile.as_posix() == _PYPROJECT_NAME
+
+
+def _readPyprojectVersion(content: str, sourceLabel: str) -> str:
+    """Extract the static [project].version string from pyproject.toml content."""
+    try:
+        parsed = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as exc:
+        msg = f"Error parsing {sourceLabel}: {exc}"
+        raise ReleaseError(msg) from exc
+    projectTable = parsed.get("project")
+    if not isinstance(projectTable, dict):
+        msg = f"Could not find [project] table in {sourceLabel}."
+        raise ReleaseError(msg)
+    rawVersion = projectTable.get("version")
+    if not isinstance(rawVersion, str) or not rawVersion.strip():
+        msg = f"Could not find static [project].version string in {sourceLabel}."
+        raise ReleaseError(msg)
+    return rawVersion.strip()
+
+
+def readVersionFromContent(content: str, *, isPyproject: bool, sourceLabel: str = _PYPROJECT_NAME) -> str:
+    """Read the version string from either pyproject.toml or a plain-text semver file."""
+    if isPyproject:
+        return _readPyprojectVersion(content, sourceLabel)
+    return content.strip()
+
+
+def readVersionFromFile(versionPath: Path, *, isPyproject: bool | None = None) -> str:
+    """Read the version string from a file on disk (pyproject.toml or plain-text semver file)."""
+    pyprojectMode = (versionPath.name == _PYPROJECT_NAME) if isPyproject is None else isPyproject
+    content = versionPath.read_text(encoding="utf-8")
+    return readVersionFromContent(content, isPyproject=pyprojectMode, sourceLabel=versionPath.name)
+
+
+def _advanceMultilineString(line: str, activeQuote: str | None) -> str | None:
+    """Track TOML multiline string delimiters (''' or \"\"\") across a single line."""
+    idx = 0
+    length = len(line)
+    inSingleLineQuote: str | None = None
+    while idx < length:
+        ch = line[idx]
+        if activeQuote is not None:
+            if activeQuote == '"""' and ch == "\\":
+                idx += 2
+                continue
+            if line.startswith(activeQuote, idx):
+                activeQuote = None
+                idx += 3
+                continue
+            idx += 1
+            continue
+
+        if inSingleLineQuote is not None:
+            if inSingleLineQuote == '"' and ch == "\\":
+                idx += 2
+                continue
+            if ch == inSingleLineQuote:
+                inSingleLineQuote = None
+            idx += 1
+            continue
+
+        if ch == "#":
+            break
+        if line.startswith('"""', idx):
+            activeQuote = '"""'
+            idx += 3
+            continue
+        if line.startswith("'''", idx):
+            activeQuote = "'''"
+            idx += 3
+            continue
+        if ch in ('"', "'"):
+            inSingleLineQuote = ch
+        idx += 1
+    return activeQuote
+
+
+def _updatePyprojectVersion(originalContent: str, newVersion: str) -> str:
+    """Surgically update [project].version in pyproject.toml while preserving comments and formatting."""
+    lines = originalContent.splitlines(keepends=True)
+    updatedLines: list[str] = []
+    inProjectSection = False
+    replacedCount = 0
+    activeMultiline: str | None = None
+
+    for line in lines:
+        if activeMultiline is not None:
+            updatedLines.append(line)
+            activeMultiline = _advanceMultilineString(line, activeMultiline)
+            continue
+
+        lineBody = line.rstrip("\r\n")
+        lineEnding = line[len(lineBody) :]
+
+        headerMatch = _TABLE_HEADER_RE.match(lineBody)
+        if headerMatch is not None:
+            bracket = headerMatch.group(1)
+            tableName = headerMatch.group(2).strip()
+            inProjectSection = bracket == "[" and tableName == "project"
+            updatedLines.append(line)
+            continue
+
+        if inProjectSection:
+            versionMatch = _VERSION_ASSIGN_RE.match(lineBody)
+            if versionMatch is not None:
+                prefix, quote, _, suffix = versionMatch.groups()
+                updatedLines.append(f"{prefix}{quote}{newVersion}{quote}{suffix}{lineEnding}")
+                replacedCount += 1
+                continue
+
+        updatedLines.append(line)
+        activeMultiline = _advanceMultilineString(lineBody, None)
+
+    if replacedCount != 1:
+        msg = (
+            f'Could not uniquely locate a static `version = "..."` line under [project] in {_PYPROJECT_NAME} '
+            + f"(found {replacedCount})."
+        )
+        raise ReleaseError(msg)
+
+    updatedContent = "".join(updatedLines)
+    verified = _readPyprojectVersion(updatedContent, _PYPROJECT_NAME)
+    if verified != newVersion:
+        msg = f"Updated {_PYPROJECT_NAME}, but verified [project].version was {verified!r} instead of {newVersion!r}."
+        raise ReleaseError(msg)
+    return updatedContent
+
+
+def renderUpdatedVersionContent(originalContent: str, newVersion: str, *, isPyproject: bool) -> str:
+    """Render updated file content for either pyproject.toml or a plain-text semver file."""
+    if isPyproject:
+        return _updatePyprojectVersion(originalContent, newVersion)
+    return newVersion
+
+
+def findUvLockRootPackage(lockContent: str) -> tuple[str, str] | None:
+    """Return (name, version) for the root '.' package in uv.lock, or None if not present."""
+    try:
+        parsed = tomllib.loads(lockContent)
+    except tomllib.TOMLDecodeError as exc:
+        msg = f"Error parsing uv.lock: {exc}"
+        raise ReleaseError(msg) from exc
+
+    packages = parsed.get("package")
+    if not isinstance(packages, list):
+        return None
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            continue
+        source = pkg.get("source")
+        if source in _ROOT_LOCK_SOURCES:
+            name = pkg.get("name")
+            version = pkg.get("version")
+            if isinstance(name, str) and isinstance(version, str):
+                return (name, version)
+    return None
+
+
+def renderUpdatedUvLock(lockContent: str, newVersion: str) -> str | None:
+    """Surgically update the root '.' package version in uv.lock without altering any URLs."""
+    rootPkg = findUvLockRootPackage(lockContent)
+    if rootPkg is None:
+        return None
+    rootName, _ = rootPkg
+
+    lines = lockContent.splitlines(keepends=True)
+    # Split lines into slices delimited by `[[package]]` headers so we edit only the root package block.
+    blockStarts: list[int] = [idx for idx, line in enumerate(lines) if line.strip() == "[[package]]"]
+    if not blockStarts:
+        return None
+
+    targetVersionLineIdx: int | None = None
+    for pos, startIdx in enumerate(blockStarts):
+        endIdx = blockStarts[pos + 1] if pos + 1 < len(blockStarts) else len(lines)
+        hasRootSource = False
+        versionIdx: int | None = None
+        for idx in range(startIdx + 1, endIdx):
+            body = lines[idx].rstrip("\r\n")
+            if body.startswith("[") and body.strip() != "[[package]]":
+                # Reached a nested subtable such as [package.metadata]; stop inspecting top-level keys.
+                break
+            if _ROOT_SOURCE_RE.match(body):
+                hasRootSource = True
+            elif _VERSION_ASSIGN_RE.match(body):
+                versionIdx = idx
+        if hasRootSource and versionIdx is not None:
+            if targetVersionLineIdx is not None:
+                msg = "Found multiple root '.' package entries in uv.lock; cannot update automatically."
+                raise ReleaseError(msg)
+            targetVersionLineIdx = versionIdx
+
+    if targetVersionLineIdx is None:
+        msg = f"Could not locate version line for root package {rootName!r} in uv.lock."
+        raise ReleaseError(msg)
+
+    origLine = lines[targetVersionLineIdx]
+    origBody = origLine.rstrip("\r\n")
+    origEnding = origLine[len(origBody) :]
+    match = _VERSION_ASSIGN_RE.match(origBody)
+    assert match is not None
+    prefix, quote, _, suffix = match.groups()
+    lines[targetVersionLineIdx] = f"{prefix}{quote}{newVersion}{quote}{suffix}{origEnding}"
+    updated = "".join(lines)
+
+    verified = findUvLockRootPackage(updated)
+    if verified != (rootName, newVersion):
+        msg = f"Updated uv.lock, but verified root package version was {verified!r} instead of {(rootName, newVersion)!r}."
+        raise ReleaseError(msg)
+    return updated

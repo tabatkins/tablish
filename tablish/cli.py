@@ -13,6 +13,7 @@ from . import t
 from .config import ReleaseError
 from .info import MetadataItem, ReleaseMetadata, collectReleaseMetadata
 from .release import ReleaseOptions, createRelease, parseSemver, resumeRelease
+from .version import readVersionFromFile
 from .workflow import createGithubReleaseWorkflow
 
 _BUMP_TYPES: t.Final[dict[str, t.BumpType]] = {
@@ -142,11 +143,18 @@ def formatReleaseMetadata(metadata: ReleaseMetadata, *, useColor: bool = False) 
 
 
 def _getPackageVersion() -> str:
-    """Return the installed tablish package version, or fallback to semver.txt."""
+    """Return the installed tablish package version, or fallback to pyproject.toml / semver.txt."""
     try:
         return importlib.metadata.version("tablish")
     except importlib.metadata.PackageNotFoundError:
-        semverFile = Path(__file__).resolve().parent.parent / "semver.txt"
+        repoRoot = Path(__file__).resolve().parent.parent
+        pyprojectFile = repoRoot / "pyproject.toml"
+        if pyprojectFile.is_file():
+            try:
+                return readVersionFromFile(pyprojectFile, isPyproject=True)
+            except ReleaseError:
+                pass
+        semverFile = repoRoot / "semver.txt"
         if semverFile.is_file():
             return semverFile.read_text(encoding="utf-8").strip()
         return "0.0.0"

@@ -16,13 +16,16 @@ TABLISH_KDL_FILENAME: t.Final[str] = "tablish.kdl"
 DEFAULT_TEST_PYPI_URL: t.Final[str] = "https://test.pypi.org/legacy/"
 DEFAULT_SEMVER_FILE: t.Final[str] = "semver.txt"
 DEFAULT_SECRETS_FILE: t.Final[str] = "secrets.json"
-DEFAULT_PYPI_SECRET_KEY: t.Final[str] = "pypi.org release key"
-DEFAULT_TEST_PYPI_SECRET_KEY: t.Final[str] = "test.pypi.org release key"
+DEFAULT_PYPI_SECRET_KEY: t.Final[str] = "pypi.org release key"  # noqa: S105
+DEFAULT_TEST_PYPI_SECRET_KEY: t.Final[str] = "test.pypi.org release key"  # noqa: S105
 DEFAULT_BUILD_DIRS: t.Final[tuple[str, ...]] = ("build", "dist")
+DEFAULT_BUILD_TOOL: t.Final[t.BuildTool] = "build"
 DEFAULT_CHECK_MANIFEST_ARGS: t.Final[tuple[str, ...]] = ("--no-build-isolation",)
 DEFAULT_TAG_FORMAT: t.Final[str] = "v{version}"
 DEFAULT_TAG_MESSAGE: t.Final[str] = "Release {version}"
 DEFAULT_COMMIT_MESSAGE: t.Final[str] = "Bump semver to {version}"
+
+_VALID_BUILD_TOOLS: t.Final[frozenset[str]] = frozenset({"auto", "uv", "build"})
 
 _SCALAR_NON_EMPTY_STRING_KEYS: t.Final[frozenset[str]] = frozenset(
     {
@@ -31,6 +34,7 @@ _SCALAR_NON_EMPTY_STRING_KEYS: t.Final[frozenset[str]] = frozenset(
         "pypi-secret-key",
         "test-pypi-secret-key",
         "test-pypi-url",
+        "build-tool",
         "tag-format",
         "tag-message",
         "commit-message",
@@ -78,6 +82,7 @@ class TablishConfig:
     pypiUrl: str | None = None
     testPypiUrl: str = DEFAULT_TEST_PYPI_URL
     buildDirs: tuple[str, ...] = DEFAULT_BUILD_DIRS
+    buildTool: t.BuildTool = DEFAULT_BUILD_TOOL
     lintEnabled: bool = True
     lintCommand: tuple[str, ...] | None = None
     checkManifest: bool = True
@@ -293,17 +298,61 @@ def _inferProjectName(pyprojectData: t.Mapping[str, t.Any]) -> str | None:
     return None
 
 
-def _inferSemverFile(pyprojectData: t.Mapping[str, t.Any]) -> Path | None:
-    """Infer the version file from [tool.setuptools.dynamic].version.file when present."""
+def _parseBuildTool(raw: object, keyLabel: str) -> t.BuildTool:
+    """Validate that build-tool is one of 'auto', 'uv', or 'build'."""
+    value = _parseNonEmptyString(raw, keyLabel)
+    if value == "auto":
+        return "auto"
+    if value == "uv":
+        return "uv"
+    if value == "build":
+        return "build"
+    allowed = ", ".join(sorted(_VALID_BUILD_TOOLS))
+    msg = f"{keyLabel} must be one of: {allowed} (got {value!r})."
+    raise ReleaseError(msg)
+
+
+def _inferBuildBackend(pyprojectData: t.Mapping[str, t.Any]) -> str | None:
+    """Return [build-system].build-backend when present and non-empty."""
+    buildSystem = _getNestedMapping(pyprojectData, "build-system")
+    if buildSystem is None:
+        return None
+    backend = buildSystem.get("build-backend")
+    if isinstance(backend, str) and backend.strip():
+        return backend.strip()
+    return None
+
+
+def _isSetuptoolsBackend(buildBackend: str) -> bool:
+    """Return True if a PEP 517 build-backend string refers to setuptools."""
+    return buildBackend == "setuptools" or buildBackend.startswith("setuptools.")
+
+
+def _inferStaticPyprojectVersion(pyprojectData: t.Mapping[str, t.Any]) -> bool:
+    """Return True if pyproject.toml defines a static [project].version string."""
+    projectTable = _getNestedMapping(pyprojectData, "project")
+    if projectTable is None:
+        return False
+    dynamicFields = projectTable.get("dynamic")
+    if isinstance(dynamicFields, list) and "version" in dynamicFields:
+        return False
+    rawVersion = projectTable.get("version")
+    return isinstance(rawVersion, str) and bool(rawVersion.strip())
+
+
+def _inferSemverFile(pyprojectData: t.Mapping[str, t.Any]) -> tuple[Path, str] | None:
+    """Infer the version file and origin from [project].version or setuptools dynamic version."""
+    if _inferStaticPyprojectVersion(pyprojectData):
+        return (Path(_PYPROJECT_FILENAME), "[project].version")
     versionSpec = _getNestedMapping(pyprojectData, "tool", "setuptools", "dynamic", "version")
     if versionSpec is None:
         return None
     fileSpec = versionSpec.get("file")
     label = "[tool.setuptools.dynamic].version.file"
     if isinstance(fileSpec, str) and fileSpec.strip():
-        return _validateRelativePath(fileSpec, label)
+        return (_validateRelativePath(fileSpec, label), label)
     if isinstance(fileSpec, list) and len(fileSpec) == 1 and isinstance(fileSpec[0], str):
-        return _validateRelativePath(fileSpec[0], label)
+        return (_validateRelativePath(fileSpec[0], label), label)
     return None
 
 
@@ -531,7 +580,7 @@ def parseConfigData(
     kdlTable = _parseKdlInput(kdlData) if kdlData is not None else {}
 
     tablishTable: dict[str, t.Any] = dict(pyprojectTablishTable)
-    keyOrigins: dict[str, str] = {key: _PYPROJECT_FILENAME for key in pyprojectTablishTable}
+    keyOrigins: dict[str, str] = dict.fromkeys(pyprojectTablishTable, _PYPROJECT_FILENAME)
     for key, value in kdlTable.items():
         tablishTable[key] = value
         keyOrigins[key] = TABLISH_KDL_FILENAME
@@ -567,8 +616,8 @@ def parseConfigData(
     else:
         inferredSemver = _inferSemverFile(pyprojectMap)
         if inferredSemver is not None:
-            semverFile = inferredSemver
-            inferredSources.append(("semver-file", "[tool.setuptools.dynamic].version.file"))
+            semverFile, semverOrigin = inferredSemver
+            inferredSources.append(("semver-file", semverOrigin))
         else:
             semverFile = Path(DEFAULT_SEMVER_FILE)
 
@@ -581,10 +630,30 @@ def parseConfigData(
     else:
         buildDirs = DEFAULT_BUILD_DIRS
 
+    buildBackend = _inferBuildBackend(pyprojectMap)
+    if "build-tool" in tablishTable:
+        buildTool = _parseBuildTool(tablishTable["build-tool"], _label("build-tool"))
+    elif buildBackend == "uv_build":
+        buildTool = "uv"
+        inferredSources.append(("build-tool", "[build-system].build-backend"))
+    elif _getNestedMapping(pyprojectMap, "tool", "uv") is not None:
+        buildTool = "uv"
+        inferredSources.append(("build-tool", "[tool.uv]"))
+    else:
+        buildTool = DEFAULT_BUILD_TOOL
+
     if "lint-command" in tablishTable:
         lintEnabled, lintCommand = _parseLintCommand(tablishTable["lint-command"], _label("lint-command"))
     else:
         lintEnabled, lintCommand = (True, None)
+
+    if "check-manifest" in tablishTable:
+        checkManifest = _parseBool(tablishTable["check-manifest"], _label("check-manifest"))
+    elif buildBackend is not None and not _isSetuptoolsBackend(buildBackend):
+        checkManifest = False
+        inferredSources.append(("check-manifest", "[build-system].build-backend"))
+    else:
+        checkManifest = True
 
     checkManifestArgs = (
         _parseStringList(tablishTable["check-manifest-args"], _label("check-manifest-args"), allowEmpty=True)
@@ -607,9 +676,10 @@ def parseConfigData(
         pypiUrl=_optionalStr("pypi-url"),
         testPypiUrl=_nonEmptyStr("test-pypi-url", DEFAULT_TEST_PYPI_URL),
         buildDirs=buildDirs,
+        buildTool=buildTool,
         lintEnabled=lintEnabled,
         lintCommand=lintCommand,
-        checkManifest=_bool("check-manifest", default=True),
+        checkManifest=checkManifest,
         checkManifestArgs=checkManifestArgs,
         tag=_bool("tag", default=True),
         tagFormat=_versionTemplate("tag-format", DEFAULT_TAG_FORMAT),

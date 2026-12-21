@@ -2,9 +2,8 @@ Testing
 =======
 
 This library uses `pytest` for testing.
-If installed properly via `requirements-dev.txt`, just running `pytest` will execute all tests.
-(This is also done automatically as part of the lint script.)
-Run `pytest -h` or check the PyTest docs for help.
+After running `uv sync`, running `uv run pytest` (or `./lint`) will execute all tests.
+Run `uv run pytest -h` or check the PyTest docs for help.
 
 When prudent, add new tests either to one of the existing test scripts under `tests/`,
 or a new test script.
@@ -17,7 +16,7 @@ Python Version & Dependencies
 
 * Target **Python 3.12+** (use modern features such as `from __future__ import annotations`, PEP 695 `type` aliases, `@dataclass(slots=True)`, and `collections.abc`).
 * Keep runtime dependencies focused on release tooling (`build`, `check-manifest`, `twine`) and config parsing (`kdl-py`) plus the Python standard library.
-* Development has several dependencies, tracked in `requirements-dev.txt`, needed for linting and testing. These can be installed with `pip install -r requirements-dev.txt`, ideally in a virtual environment (such as with `pyenv` or `uv`).
+* Development dependencies are declared under `[dependency-groups] dev` in `pyproject.toml` and locked in `uv.lock`. Run `uv sync` to set up the local virtual environment, and use `uv add` / `uv add --dev` (major-version bounds are configured via `add-bounds = "major"`).
 
 Naming
 ------
@@ -31,7 +30,7 @@ Naming
 Style, Formatting & Linting
 ---------------------------
 
-All code across the repository (`tablish/` and `tests/`) must pass `./lint` cleanly (`ruff`, `black`, `mypy`, `pylint` at 10/10, and `check-manifest`):
+All code across the repository (`tablish/` and `tests/`) must pass `./lint` cleanly (`ruff`, `black`, `mypy`, `pylint` at 10/10, and `pytest`):
 
 * **Formatting:** `black` with a **120-character** line length, and trailing commas on multiline calls/collections (`COM812`).
 * **String concatenation:** Always use explicit `+` across lines rather than implicit multiline string concatenation (`ISC002`).

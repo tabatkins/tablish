@@ -28,6 +28,8 @@ from tablish import (
     parseArgs,
     parseSemver,
     release as releaseMod,
+    renderUpdatedUvLock,
+    renderUpdatedVersionContent,
     resolveSecretsPath,
     resumeRelease,
     supportsColor,
@@ -1220,3 +1222,213 @@ def test_check_manifest_only_required_when_lint_skipped_or_disabled(
     )
     with pytest.raises(ReleaseError, match="check-manifest"):
         createRelease(ReleaseOptions(bump="bugfix", dryRun=True), projectRoot=repo)
+
+
+def test_update_pyproject_version_preserves_formatting_and_ignores_multiline() -> None:
+    """Surgically update [project].version while preserving comments, quotes, and other sections."""
+    original = textwrap.dedent(
+        '''\
+        [build-system]
+        requires = ["uv_build>=0.14.0,<0.15.0"]
+        build-backend = "uv_build"
+
+        [project]
+        name = "demo"
+        # Keep this comment
+        description = """
+        [project]
+        version = "0.0.0"
+        """
+        version = '1.2.3'  # inline comment
+        requires-python = ">=3.12"
+
+        [tool.other]
+        version = "9.9.9"
+        ''',
+    )
+    updated = renderUpdatedVersionContent(original, "1.3.0", isPyproject=True)
+    assert "version = '1.3.0'  # inline comment" in updated
+    assert "# Keep this comment" in updated
+    assert 'version = "0.0.0"' in updated  # untouched inside multiline description
+    assert 'version = "9.9.9"' in updated  # untouched in [tool.other]
+
+
+def test_render_updated_uv_lock_preserves_urls_and_updates_root_only() -> None:
+    """Update only the root '.' package version in uv.lock without altering external URLs."""
+    lockContent = textwrap.dedent(
+        """\
+        version = 1
+        revision = 5
+        requires-python = ">=3.12"
+
+        [[package]]
+        name = "requests"
+        version = "1.2.3"
+        source = { registry = "https://pypi.org/simple" }
+        sdist = { url = "https://files.pythonhosted.org/packages/ab/cd/requests-1.2.3.tar.gz", hash = "sha256:aaa" }
+
+        [[package]]
+        name = "demo"
+        version = "1.2.3"
+        source = { editable = "." }
+        dependencies = [
+            { name = "requests" },
+        ]
+        """,
+    )
+    updated = renderUpdatedUvLock(lockContent, "1.2.4")
+    assert updated is not None
+    assert 'name = "requests"\nversion = "1.2.3"\n' in updated
+    assert 'url = "https://files.pythonhosted.org/packages/ab/cd/requests-1.2.3.tar.gz"' in updated
+    assert 'name = "demo"\nversion = "1.2.4"\nsource = { editable = "." }\n' in updated
+
+
+def _installFakeUvTool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmpPath: Path,
+    logPath: Path,
+    *,
+    available: bool = True,
+) -> None:
+    """Monkeypatch findUvCommand to invoke a lightweight fake `uv` script reading pyproject.toml."""
+    if not available:
+        monkeypatch.setattr(releaseMod, "findUvCommand", lambda: None)
+        return
+
+    fakeUv = tmpPath / "fake_uv.py"
+    fakeUv.write_text(
+        textwrap.dedent(
+            f"""\
+            import json, pathlib, sys, tomllib
+
+            log = pathlib.Path({str(logPath)!r})
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({{"tool": "uv", "args": sys.argv[1:]}}) + "\\n")
+            if sys.argv[1:2] == ["build"]:
+                data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+                ver = data["project"]["version"]
+                dist = pathlib.Path("dist")
+                dist.mkdir(exist_ok=True)
+                (dist / ".gitignore").write_text("*\\n", encoding="utf-8")
+                (dist / f"uvdemo-{{ver}}.tar.gz").write_text("sdist", encoding="utf-8")
+                (dist / f"uvdemo-{{ver}}-py3-none-any.whl").write_text("wheel", encoding="utf-8")
+            """,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(releaseMod, "findUvCommand", lambda: [sys.executable, str(fakeUv)])
+
+
+def test_uv_build_repo_info_dry_run_release_and_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Support uv_build repos end-to-end: info, dry-run rollback, full release with uv.lock, and resume."""
+    pyproject = textwrap.dedent(
+        """\
+        [build-system]
+        requires = ["uv_build>=0.14.0,<0.15.0"]
+        build-backend = "uv_build"
+
+        [project]
+        name = "uvdemo"
+        version = "1.2.3"
+        requires-python = ">=3.12"
+        """,
+    )
+    lockText = textwrap.dedent(
+        """\
+        version = 1
+        requires-python = ">=3.12"
+
+        [[package]]
+        name = "uvdemo"
+        version = "1.2.3"
+        source = { editable = "." }
+        """,
+    )
+    repo, _ = _createSampleRepo(tmp_path, name="uvdemo", pyprojectBody=pyproject, withRemote=False)
+    (repo / "semver.txt").unlink()
+    (repo / "uv.lock").write_text(lockText, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "Convert to uv_build")
+
+    (repo / "secrets.json").write_text(json.dumps({"pypi.org release key": "pypi-live"}), encoding="utf-8")
+    logPath = _installFakeTooling(monkeypatch, tmp_path, missingTools=("check_manifest",))
+    _installFakeUvTool(monkeypatch, tmp_path, logPath)
+    monkeypatch.delenv("TWINE_PASSWORD", raising=False)
+
+    # `tablish info` infers pyproject.toml version, uv build-tool, disabled check-manifest, and detects uv.lock.
+    infoMeta = collectReleaseMetadata(ReleaseOptions(info=True, skipLint=True), projectRoot=repo)
+    byKey = {item.key: item for item in infoMeta.items}
+    assert byKey["semver-file"].value == "pyproject.toml"
+    assert byKey["semver-file"].source == "inferred"
+    assert byKey["semver-file"].sourceDetail == "[project].version"
+    assert byKey["current-version"].value == "1.2.3"
+    assert byKey["uv.lock"].status == "ok"
+    assert byKey["check-manifest"].value == "false"
+    assert byKey["check-manifest"].source == "inferred"
+    assert byKey["build-tool"].value == "uv"
+    assert byKey["tools"].value == "uv: ok, twine: ok"
+    assert byKey["tools"].status == "ok"
+
+    # Dry run with --skip-lint runs `uv build` + `twine check` (no check-manifest) and rolls back pyproject.toml & uv.lock.
+    dryResult = createRelease(ReleaseOptions(bump="feature", dryRun=True, skipLint=True), projectRoot=repo)
+    assert dryResult.previousVersion == "1.2.3"
+    assert dryResult.newVersion == "1.3.0"
+    assert dryResult.builtFiles == (Path("dist/uvdemo-1.3.0-py3-none-any.whl"), Path("dist/uvdemo-1.3.0.tar.gz"))
+    assert (repo / "pyproject.toml").read_text(encoding="utf-8") == pyproject
+    assert (repo / "uv.lock").read_text(encoding="utf-8") == lockText
+    dryCalls = _readToolLog(logPath)
+    assert [(call["tool"], call["args"][0] if isinstance(call["args"], list) else None) for call in dryCalls] == [
+        ("uv", "build"),
+        ("twine", "check"),
+    ]
+
+    # Real release uploads, commits pyproject.toml + uv.lock, tags, fails on push (no remote), then resumes cleanly.
+    with pytest.raises(ReleaseError, match="tablish resume"):
+        createRelease(ReleaseOptions(bump="bugfix", skipLint=True), projectRoot=repo)
+    assert 'version = "1.2.4"' in (repo / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "1.2.4"' in (repo / "uv.lock").read_text(encoding="utf-8")
+    committedFiles = _git(repo, "show", "--pretty=", "--name-only", "HEAD").splitlines()
+    assert sorted(committedFiles) == ["pyproject.toml", "uv.lock"]
+
+    _attachBareOrigin(tmp_path, repo, "uvdemo")
+    resumed = resumeRelease(ReleaseOptions(resume=True), projectRoot=repo)
+    assert resumed.newVersion == "1.2.4"
+    assert loadPendingRelease(repo) is None
+    assert "refs/tags/v1.2.4" in _git(repo, "ls-remote", "origin")
+
+
+def test_uv_build_tool_fallback_and_explicit_uv_required(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fall back to python -m build when uv is inferred but absent; require uv when explicit."""
+    pyproject = textwrap.dedent(
+        """\
+        [build-system]
+        requires = ["uv_build>=0.14.0,<0.15.0"]
+        build-backend = "uv_build"
+
+        [project]
+        name = "fallbackdemo"
+        version = "1.2.3"
+        """,
+    )
+    repo, _ = _createSampleRepo(tmp_path, name="fallbackdemo", pyprojectBody=pyproject)
+    logPath = _installFakeTooling(monkeypatch, tmp_path)
+    _installFakeUvTool(monkeypatch, tmp_path, logPath, available=False)
+    monkeypatch.delenv("TWINE_PASSWORD", raising=False)
+
+    # Inferred uv falls back to `build` when uv is not on PATH.
+    createRelease(ReleaseOptions(bump="bugfix", dryRun=True, skipLint=True), projectRoot=repo)
+    assert _readToolLog(logPath)[0]["tool"] == "build"
+
+    # Explicit build-tool = "uv" fails cleanly when uv is missing.
+    (repo / "pyproject.toml").write_text(
+        pyproject + '\n[tool.tablish]\nbuild-tool = "uv"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ReleaseError, match=r"Missing required release tool.*uv"):
+        createRelease(ReleaseOptions(bump="bugfix", dryRun=True, skipLint=True), projectRoot=repo)

@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import git, pending as pendingMod, t
+from . import git, pending as pendingMod, t, version as versionMod
 from .config import (
     DEFAULT_PYPI_SECRET_KEY,
     DEFAULT_TEST_PYPI_SECRET_KEY,
@@ -22,6 +22,9 @@ from .config import (
 )
 from .git import ensureSecretsGitIgnored, getDirtyFiles, gitTagExists
 from .pending import PendingRelease, loadPendingRelease
+from .version import bumpSemver as bumpSemver, parseSemver as parseSemver
+
+_DIST_FILE_SUFFIXES: t.Final[tuple[str, ...]] = (".whl", ".tar.gz", ".zip")
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,36 +86,6 @@ def _emit(onMessage: t.MessageCallback | None, message: str) -> None:
     """Forward a status message to the optional output callback."""
     if onMessage is not None:
         onMessage(message)
-
-
-def parseSemver(s: str) -> t.Semver:
-    """Parse a MAJOR.MINOR.PATCH version string into a 3-tuple of ints."""
-    parts = s.strip().split(".")
-    if len(parts) != 3:
-        msg = f"Invalid semver '{s.strip()}': expected MAJOR.MINOR.PATCH."
-        raise ReleaseError(msg)
-    try:
-        major, minor, patch = (int(part) for part in parts)
-    except ValueError as exc:
-        msg = f"Invalid semver '{s.strip()}': version components must be integers."
-        raise ReleaseError(msg) from exc
-    if major < 0 or minor < 0 or patch < 0:
-        msg = f"Invalid semver '{s.strip()}': version components must be non-negative."
-        raise ReleaseError(msg)
-    return (major, minor, patch)
-
-
-def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
-    """Return the bumped semantic version string."""
-    major, minor, patch = semver
-    if bumpType in ("break", "major"):
-        return f"{major + 1}.0.0"
-    if bumpType in ("feature", "minor"):
-        return f"{major}.{minor + 1}.0"
-    if bumpType in ("bugfix", "patch"):
-        return f"{major}.{minor}.{patch + 1}"
-    msg = f"Unknown bump type: {bumpType}"
-    raise ReleaseError(msg)
 
 
 def resolveSecretsPath(projectRoot: Path, secretsFile: Path) -> Path:
@@ -220,15 +193,63 @@ def findToolCommand(moduleName: str, executableName: str) -> list[str] | None:
     return None
 
 
+def findUvCommand() -> list[str] | None:
+    """Resolve the `uv` executable on PATH, returning `[exePath]` if runnable."""
+    exePath = shutil.which("uv")
+    if exePath is None:
+        return None
+    try:
+        result = subprocess.run(
+            [exePath, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode == 0:
+        return [exePath]
+    return None
+
+
+def resolveBuildToolCommand(config: TablishConfig, projectRoot: Path) -> tuple[str, list[str] | None]:
+    """Resolve the active build frontend ('uv' or 'build') and its argv prefix."""
+    explicitBuildTool = "build-tool" in config.explicitKeys
+    if config.buildTool == "build" and explicitBuildTool:
+        return ("build", findToolCommand("build", "pyproject-build"))
+    if config.buildTool == "uv" and explicitBuildTool:
+        uvCmd = findUvCommand()
+        return ("uv", [*uvCmd, "build"] if uvCmd is not None else None)
+
+    hasUvLock = (projectRoot / "uv.lock").is_file()
+    preferUv = config.buildTool in ("uv", "auto") or hasUvLock
+    if preferUv:
+        uvCmd = findUvCommand()
+        if uvCmd is not None:
+            return ("uv", [*uvCmd, "build"])
+        buildCmd = findToolCommand("build", "pyproject-build")
+        if buildCmd is not None:
+            return ("build", buildCmd)
+        return ("uv" if config.buildTool == "uv" or hasUvLock else "build", None)
+
+    return ("build", findToolCommand("build", "pyproject-build"))
+
+
 def _formatMissingToolsError(missingTools: t.Sequence[str]) -> str:
     """Format an actionable error message listing missing release dependencies."""
-    packages = " ".join(missingTools)
-    return (
-        f"Missing required release tool(s): {', '.join(missingTools)}\n"
-        + f"Active Python: {sys.executable}\n"
-        + "Install them with:\n"
-        + f"  python -m pip install {packages}"
-    )
+    lines = [
+        f"Missing required release tool(s): {', '.join(missingTools)}",
+        f"Active Python: {sys.executable}",
+    ]
+    pipPackages = [tool for tool in missingTools if tool != "uv"]
+    if "uv" in missingTools:
+        lines.append(
+            'Install uv from https://docs.astral.sh/uv/getting-started/installation/ (or set build-tool = "build").',
+        )
+    if pipPackages:
+        lines.append("Install Python package tool(s) with:")
+        lines.append(f"  python -m pip install {' '.join(pipPackages)}")
+    return "\n".join(lines)
 
 
 def cleanBuildArtifacts(projectRoot: Path, buildDirs: t.Sequence[str]) -> None:
@@ -388,8 +409,12 @@ def _needsVersionCommit(projectRoot: Path, pending: PendingRelease) -> bool:
     if getDirtyFiles(projectRoot, pending.commitFiles):
         return True
 
-    semverPath = projectRoot / pending.commitFiles[0]
-    actualVersion = semverPath.read_text(encoding="utf-8").strip()
+    semverRelPath = Path(pending.commitFiles[0])
+    semverPath = projectRoot / semverRelPath
+    actualVersion = versionMod.readVersionFromFile(
+        semverPath,
+        isPyproject=versionMod.isPyprojectVersionFile(semverRelPath),
+    )
     if actualVersion != pending.newVersion:
         msg = (
             f"Expected {pending.commitFiles[0]} to contain {pending.newVersion!r}, "
@@ -498,10 +523,14 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
         raise ReleaseError(msg)
 
 
-def _resolveTargetVersion(semverPath: Path, options: ReleaseOptions) -> _VersionPlan:
-    """Read the current semver file and compute the target version for this release."""
+def _resolveTargetVersion(semverPath: Path, options: ReleaseOptions, *, isPyproject: bool) -> _VersionPlan:
+    """Read the current version file and compute the target version for this release."""
     originalContent = semverPath.read_text(encoding="utf-8")
-    currentVersion = originalContent.strip()
+    currentVersion = versionMod.readVersionFromContent(
+        originalContent,
+        isPyproject=isPyproject,
+        sourceLabel=semverPath.name,
+    )
     semver = parseSemver(currentVersion)
 
     if options.version is not None:
@@ -524,17 +553,17 @@ def _resolveTargetVersion(semverPath: Path, options: ReleaseOptions) -> _Version
     )
 
 
-def _resolveReleaseTools(config: TablishConfig, options: ReleaseOptions) -> _ReleaseTools:
+def _resolveReleaseTools(config: TablishConfig, options: ReleaseOptions, projectRoot: Path) -> _ReleaseTools:
     """Locate required build/twine/check-manifest commands and raise if mandatory ones are missing."""
     runLint = not options.skipLint and config.lintEnabled
     needCheckManifest = not runLint and config.checkManifest
-    buildCmd = findToolCommand("build", "pyproject-build")
+    buildToolName, buildCmd = resolveBuildToolCommand(config, projectRoot)
     twineCmd = findToolCommand("twine", "twine")
     checkManifestCmd = findToolCommand("check_manifest", "check-manifest") if needCheckManifest else None
 
     missingTools: list[str] = []
     if buildCmd is None:
-        missingTools.append("build")
+        missingTools.append(buildToolName)
     if twineCmd is None:
         missingTools.append("twine")
     if needCheckManifest and checkManifestCmd is None:
@@ -657,7 +686,11 @@ def _buildAndCheckDist(
     runCommand(tools.buildCmd, "Building sdist and wheel", cwd=root, onMessage=onMessage)
 
     distDir = root / "dist"
-    distFiles = sorted(distDir.iterdir()) if distDir.is_dir() else []
+    distFiles = (
+        sorted(path for path in distDir.iterdir() if path.is_file() and path.name.endswith(_DIST_FILE_SUFFIXES))
+        if distDir.is_dir()
+        else []
+    )
     if not distFiles:
         msg = "Build succeeded, but no distribution files were created in dist/."
         raise ReleaseError(msg)
@@ -779,7 +812,13 @@ def createRelease(
             msg = f"Working tree is dirty. Finish committing files or stash, then try again.\n{dirtySummary}"
             raise ReleaseError(msg)
 
-    versionPlan = _resolveTargetVersion(semverPath, options)
+    isPyprojectVersion = versionMod.isPyprojectVersionFile(resolvedConfig.semverFile)
+    versionPlan = _resolveTargetVersion(semverPath, options, isPyproject=isPyprojectVersion)
+    updatedVersionContent = versionMod.renderUpdatedVersionContent(
+        versionPlan.originalContent,
+        versionPlan.newVersion,
+        isPyproject=isPyprojectVersion,
+    )
     shouldTag = resolvedConfig.tag and not options.noTag
     tagName = resolvedConfig.tagFormat.format(version=versionPlan.newVersion) if shouldTag else None
 
@@ -787,7 +826,7 @@ def createRelease(
         msg = f"Git tag {tagName} already exists."
         raise ReleaseError(msg)
 
-    tools = _resolveReleaseTools(resolvedConfig, options)
+    tools = _resolveReleaseTools(resolvedConfig, options, root)
     token, tokenFromEnv = loadPyPiToken(
         secretsPath,
         isTest=options.test,
@@ -813,7 +852,22 @@ def createRelease(
         for _, targetPath, _ in renderedGenerated
     ]
 
-    commitFiles = (str(resolvedConfig.semverFile), *(str(entry.path) for entry, _, _ in renderedGenerated))
+    uvLockPath = root / "uv.lock"
+    updatedUvLockContent: str | None = None
+    commitUvLock = False
+    if uvLockPath.is_file():
+        originalUvLockContent = uvLockPath.read_text(encoding="utf-8")
+        candidateUvLock = versionMod.renderUpdatedUvLock(originalUvLockContent, versionPlan.newVersion)
+        if candidateUvLock is not None and candidateUvLock != originalUvLockContent:
+            updatedUvLockContent = candidateUvLock
+            originalGeneratedContents.append((uvLockPath, originalUvLockContent))
+            commitUvLock = not git.isGitIgnored(root, uvLockPath)
+
+    commitFileList: list[str] = [str(resolvedConfig.semverFile)]
+    if commitUvLock:
+        commitFileList.append("uv.lock")
+    commitFileList.extend(str(entry.path) for entry, _, _ in renderedGenerated)
+    commitFiles = tuple(commitFileList)
     commitMsg = resolvedConfig.commitMessage.format(version=versionPlan.newVersion)
     tagMsg = resolvedConfig.tagMessage.format(version=versionPlan.newVersion) if tagName is not None else None
     builtRelPaths: tuple[Path, ...] = ()
@@ -831,7 +885,10 @@ def createRelease(
         for _, targetPath, content in renderedGenerated:
             targetPath.parent.mkdir(parents=True, exist_ok=True)
             targetPath.write_text(content, encoding="utf-8")
-        semverPath.write_text(versionPlan.newVersion, encoding="utf-8")
+        if updatedUvLockContent is not None:
+            _emit(onMessage, f"Updating root version in uv.lock to {versionPlan.newVersion}...")
+            uvLockPath.write_text(updatedUvLockContent, encoding="utf-8")
+        semverPath.write_text(updatedVersionContent, encoding="utf-8")
 
         distFiles = _buildAndCheckDist(root, resolvedConfig, tools, onMessage=onMessage)
         builtRelPaths = tuple(path.relative_to(root) for path in distFiles)

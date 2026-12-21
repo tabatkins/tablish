@@ -5,23 +5,25 @@ A typed Python 3.12+ CLI tool for releasing Python packages to PyPI, configured 
 ## What it does
 
 1. Verifies you are at the root of the expected git repository with a clean working tree.
-2. Reads and bumps your semver file (`break`/`major`, `feature`/`minor`, `bugfix`/`patch`, or an explicit `MAJOR.MINOR.PATCH` version).
-3. Runs your project's lint/test command (or `check-manifest` when `--skip-lint` is passed) and verifies it leaves the working tree clean.
+2. Reads and bumps your version (`[project].version` in `pyproject.toml`, or a plain-text semver file) via `break`/`major`, `feature`/`minor`, `bugfix`/`patch`, or an explicit `MAJOR.MINOR.PATCH` version, and keeps the root package version in `uv.lock` in sync when present.
+3. Runs your project's lint/test command (or `check-manifest` for setuptools projects when `--skip-lint` is passed) and verifies it leaves the working tree clean.
 4. Optionally generates extra version/metadata files (and rolls them back automatically on `--dry-run`, `--test`, or failure).
-5. Builds sdist and wheel with `build` and validates them with `twine check`.
+5. Builds sdist and wheel (`uv build` for `uv`/`uv_build` projects, or `build` for traditional setuptools projects) and validates them with `twine check`.
 6. Uploads to PyPI (or `test.pypi.org` with `--test`) using a token from `secrets.json` or `TWINE_PASSWORD`.
-7. Commits the updated version file(s), creates an annotated git tag, and pushes with `--follow-tags`.
+7. Commits the updated version file(s) (including `uv.lock` when present), creates an annotated git tag, and pushes with `--follow-tags`.
 
 ## Installation
 
 ```sh
-pip install tablish
+uv tool install tablish
 ```
+
+(Or with `pip` / `pipx`: `pip install tablish`.)
 
 Or install locally in editable mode:
 
 ```sh
-pip install -e /path/to/tablish
+uv tool install --editable /path/to/tablish
 ```
 
 Requires Python 3.12+.
@@ -79,15 +81,16 @@ All keys under `[tool.tablish]` are optional; sensible defaults are inferred fro
 ```toml
 [tool.tablish]
 project-name = "myproject"          # defaults to [project].name (set "" to disable remote/dir match)
-semver-file = "semver.txt"          # defaults to [tool.setuptools.dynamic].version.file or "semver.txt"
+semver-file = "pyproject.toml"      # defaults to [project].version, [tool.setuptools.dynamic].version.file, or "semver.txt"
 secrets-file = "secrets.json"       # relative to project root, or absolute / ~-expanded path
 pypi-secret-key = "pypi.org release key"
 test-pypi-secret-key = "test.pypi.org release key"
 pypi-url = ""                       # optional custom repository URL for production uploads
 test-pypi-url = "https://test.pypi.org/legacy/"
 build-dirs = ["build", "dist"]
+build-tool = "auto"                 # "uv", "build", or "auto" (inferred from uv_build / [tool.uv] / uv.lock)
 lint-command = ["sh", "lint"]       # list of args, shell string, or false to disable (defaults to ./lint)
-check-manifest = true               # run check-manifest when lint is skipped or disabled
+check-manifest = true               # defaults to false for non-setuptools backends (like uv_build); runs when lint is skipped/disabled
 check-manifest-args = ["--no-build-isolation"]
 tag = true                          # create and push an annotated git tag (overridden by --no-tag)
 tag-format = "v{version}"
@@ -101,13 +104,14 @@ Top-level nodes in `tablish.kdl` use the same key names as `[tool.tablish]` (usi
 
 ```kdl
 project-name myproject              // set "" or #null to disable remote/dir match
-semver-file semver.txt
+semver-file pyproject.toml
 secrets-file secrets.json
 pypi-secret-key "pypi.org release key"
 test-pypi-secret-key "test.pypi.org release key"
 pypi-url #null                      // optional custom repository URL (or "" / #null for default PyPI)
 test-pypi-url "https://test.pypi.org/legacy/"
 build-dirs build dist               // positional args, child `- dir` nodes, or empty for []
+build-tool auto                     // uv, build, or auto
 lint-command sh lint                // argv args, single shell string, or #false / #null to disable
 check-manifest #true
 check-manifest-args --no-build-isolation
@@ -153,8 +157,8 @@ Generated files are written alongside `semver-file` before building, staged and 
 ## Development
 
 ```sh
-pip install -r requirements-dev.txt
-./lint      # runs ruff, black, mypy, pylint (10/10), check-manifest, and pytest
+uv sync
+./lint      # runs ruff, black, mypy, pylint (10/10), and pytest
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for coding conventions.
