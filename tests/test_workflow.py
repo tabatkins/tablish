@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -20,6 +24,7 @@ from tablish import (
     resolveWorkflowPath,
     resumeRelease,
     tagFormatToGithubPattern,
+    tagFormatToRegex,
 )
 
 
@@ -108,18 +113,131 @@ def test_resolve_workflow_path_rejects_invalid(badFilename: str) -> None:
         resolveWorkflowPath(badFilename)
 
 
+def _extractReleaseRunBlock(workflowYaml: str) -> str:
+    """Extract the shell `run: |` block from the Create GitHub Release step."""
+    match = re.search(r"run: \|\n((?:[ ]{10}.*\n?)+)", workflowYaml)
+    assert match is not None
+    return textwrap.dedent(match.group(1))
+
+
+@pytest.mark.parametrize(
+    ("tagFormat", "sampleTag", "expectedVersion"),
+    [
+        ("v{version}", "v1.2.3", "1.2.3"),
+        ("{version}", "2.0.0", "2.0.0"),
+        ("release-{version}", "release-0.9.1", "0.9.1"),
+        ("pkg/v{version}", "pkg/v3.4.5", "3.4.5"),
+        ("v{version}+build", "v1.0.0+build", "1.0.0"),
+        ("v'{version}", "v'1.2.3", "1.2.3"),
+    ],
+)
+def test_tag_format_to_regex(tagFormat: str, sampleTag: str, expectedVersion: str) -> None:
+    """Convert tag-format templates into full-match regexes capturing the semver version."""
+    pattern = tagFormatToRegex(tagFormat)
+    match = re.fullmatch(pattern, sampleTag)
+    assert match is not None
+    assert match.group("version") == expectedVersion
+    assert re.fullmatch(pattern, f"{sampleTag}-extra") is None
+
+
 def test_render_github_release_workflow_default_and_custom() -> None:
-    """Render minimal, least-privilege GitHub Actions YAML with properly quoted tag patterns."""
+    """Render least-privilege GitHub Actions YAML delegating changelog extraction to `uvx tablish`."""
     rendered = renderGithubReleaseWorkflow()
+    assert not any(line.endswith(" ") for line in rendered.splitlines())
     assert "      - 'v[0-9]+.[0-9]+.[0-9]+'\n" in rendered
     assert "permissions: {}\n" in rendered
     assert "      contents: write\n" in rendered
+    assert "uses: actions/checkout@v7\n" in rendered
+    assert "persist-credentials: false\n" in rendered
     assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n" in rendered
     assert "GH_REPO: ${{ github.repository }}\n" in rendered
-    assert 'run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes\n' in rendered
+    assert 'if uvx tablish changelog --extract --target "$GITHUB_REF_NAME" "$NOTES_FILE"; then\n' in rendered
+    assert 'gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$NOTES_FILE"\n' in rendered
+    assert 'gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes\n' in rendered
 
     quotedRendered = renderGithubReleaseWorkflow("v'{version}")
     assert "      - 'v''[0-9]+.[0-9]+.[0-9]+'\n" in quotedRendered
+
+    noChangelogRendered = renderGithubReleaseWorkflow(changelogEnabled=False)
+    assert "actions/checkout" not in noChangelogRendered
+    assert "uvx tablish" not in noChangelogRendered
+    assert 'run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes\n' in noChangelogRendered
+
+
+def test_workflow_release_step_uses_extracted_notes_or_falls_back(tmp_path: Path) -> None:
+    """Run the rendered workflow shell block with shims for `uvx` and `gh` to verify notes and fallback."""
+    binDir = tmp_path / "bin"
+    binDir.mkdir()
+    ghLog = tmp_path / "gh_calls.txt"
+
+    # Shim `uvx tablish ...` -> `sys.executable -m tablish ...` using this checkout.
+    repoSourceRoot = Path(__file__).resolve().parent.parent
+    uvxShim = binDir / "uvx"
+    uvxShim.write_text(
+        f'#!/bin/sh\nshift\nPYTHONPATH="{repoSourceRoot}" exec "{sys.executable}" -m tablish "$@"\n',
+        encoding="utf-8",
+    )
+    uvxShim.chmod(0o755)
+
+    ghShim = binDir / "gh"
+    ghShim.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{ghLog}"\n',
+        encoding="utf-8",
+    )
+    ghShim.chmod(0o755)
+
+    runBlock = _extractReleaseRunBlock(renderGithubReleaseWorkflow())
+    repo = _initProject(tmp_path, name="wfexec")
+    notesFile = tmp_path / "release-notes.md"
+    baseEnv = {
+        **os.environ,
+        "PATH": f"{binDir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "NOTES_FILE": str(notesFile),
+    }
+
+    # 1. No CHANGELOG.md -> falls back to --generate-notes.
+    proc = subprocess.run(
+        ["sh", "-c", runBlock],
+        cwd=repo,
+        env={**baseEnv, "GITHUB_REF_NAME": "v1.2.3"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    assert ghLog.read_text(encoding="utf-8").strip() == "release create v1.2.3 --verify-tag --generate-notes"
+    assert not notesFile.exists()
+
+    # 2. Matching CHANGELOG.md section -> passes --notes-file with extracted body.
+    ghLog.unlink()
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [1.2.3] - 2026-12-22\n\n- Added feature X.\n\n## [1.2.2]\n- Old.\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["sh", "-c", runBlock],
+        cwd=repo,
+        env={**baseEnv, "GITHUB_REF_NAME": "v1.2.3"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ghLog.read_text(encoding="utf-8").strip() == f"release create v1.2.3 --verify-tag --notes-file {notesFile}"
+    assert notesFile.read_text(encoding="utf-8") == "- Added feature X.\n"
+
+    # 3. Missing version in CHANGELOG.md -> falls back to --generate-notes instead of reusing older notes.
+    ghLog.unlink()
+    notesFile.unlink()
+    subprocess.run(
+        ["sh", "-c", runBlock],
+        cwd=repo,
+        env={**baseEnv, "GITHUB_REF_NAME": "v9.9.9"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ghLog.read_text(encoding="utf-8").strip() == "release create v9.9.9 --verify-tag --generate-notes"
+    assert not notesFile.exists()
 
 
 def test_create_github_workflow_dry_run_create_force_and_info(tmp_path: Path) -> None:
@@ -198,9 +316,12 @@ def test_create_github_workflow_dry_run_create_force_and_info(tmp_path: Path) ->
 
 
 def test_create_github_workflow_custom_tag_format_kdl_and_tag_disabled(tmp_path: Path) -> None:
-    """Derive the tag filter from tablish.kdl tag-format and warn when tagging is disabled."""
+    """Derive tag filter and changelog settings from tablish.kdl and warn when tagging is disabled."""
     repo = _initProject(tmp_path, name="customtags")
-    (repo / "tablish.kdl").write_text('tag #false\ntag-format "release-{version}"\n', encoding="utf-8")
+    (repo / "tablish.kdl").write_text(
+        'tag #false\ntag-format "release-{version}"\nchangelog-file "docs/CHANGES.md"\n',
+        encoding="utf-8",
+    )
 
     messages: list[str] = []
     result = createGithubReleaseWorkflow(
@@ -210,7 +331,16 @@ def test_create_github_workflow_custom_tag_format_kdl_and_tag_disabled(tmp_path:
     )
     assert result.tagPattern == "release-[0-9]+.[0-9]+.[0-9]+"
     assert "      - 'release-[0-9]+.[0-9]+.[0-9]+'\n" in result.content
+    assert 'uvx tablish changelog --extract --target "$GITHUB_REF_NAME" "$NOTES_FILE"' in result.content
     assert any("`tag` is currently disabled" in msg for msg in messages)
+
+    (repo / "tablish.kdl").write_text("changelog-file #false\n", encoding="utf-8")
+    noChangelog = createGithubReleaseWorkflow(
+        ReleaseOptions(githubWorkflow=True, force=True),
+        projectRoot=repo,
+    )
+    assert "actions/checkout" not in noChangelog.content
+    assert 'run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes\n' in noChangelog.content
 
 
 def test_create_github_workflow_validation_symlink_and_cli(

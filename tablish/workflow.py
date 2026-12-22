@@ -114,10 +114,42 @@ def tagFormatToGithubPattern(tagFormat: str) -> str:
     return pattern
 
 
-def renderGithubReleaseWorkflow(tagFormat: str = DEFAULT_TAG_FORMAT) -> str:
+def renderGithubReleaseWorkflow(
+    tagFormat: str = DEFAULT_TAG_FORMAT,
+    *,
+    changelogEnabled: bool = True,
+) -> str:
     """Render a GitHub Actions workflow YAML file that creates GitHub Releases on semver tags."""
     tagPattern = tagFormatToGithubPattern(tagFormat)
     quotedPattern = _quoteYamlSingle(tagPattern)
+    if not changelogEnabled:
+        return textwrap.dedent(
+            f"""\
+            {GITHUB_WORKFLOW_HEADER} (https://github.com/tabatkins/tablish)
+            name: GitHub Release
+
+            on:
+              push:
+                tags:
+                  - {quotedPattern}
+
+            permissions: {{}}
+
+            jobs:
+              release:
+                name: Create GitHub Release
+                runs-on: ubuntu-latest
+                permissions:
+                  contents: write
+                steps:
+                  - name: Create GitHub Release
+                    env:
+                      GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+                      GH_REPO: ${{{{ github.repository }}}}
+                    run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+            """,
+        )
+
     return textwrap.dedent(
         f"""\
         {GITHUB_WORKFLOW_HEADER} (https://github.com/tabatkins/tablish)
@@ -137,11 +169,22 @@ def renderGithubReleaseWorkflow(tagFormat: str = DEFAULT_TAG_FORMAT) -> str:
             permissions:
               contents: write
             steps:
+              - name: Checkout repository
+                uses: actions/checkout@v7
+                with:
+                  persist-credentials: false
+
               - name: Create GitHub Release
                 env:
                   GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
                   GH_REPO: ${{{{ github.repository }}}}
-                run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+                  NOTES_FILE: ${{{{ runner.temp }}}}/release-notes.md
+                run: |
+                  if uvx tablish changelog --extract --target "$GITHUB_REF_NAME" "$NOTES_FILE"; then
+                    gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$NOTES_FILE"
+                  else
+                    gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+                  fi
         """,
     )
 
@@ -198,7 +241,10 @@ def createGithubReleaseWorkflow(
         )
 
     tagPattern = tagFormatToGithubPattern(resolvedConfig.tagFormat)
-    content = renderGithubReleaseWorkflow(resolvedConfig.tagFormat)
+    content = renderGithubReleaseWorkflow(
+        resolvedConfig.tagFormat,
+        changelogEnabled=resolvedConfig.changelogEnabled,
+    )
     alreadyExists = targetPath.exists() or targetPath.is_symlink()
 
     if opts.dryRun:
