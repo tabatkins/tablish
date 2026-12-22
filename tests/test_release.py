@@ -337,6 +337,19 @@ def test_parse_args_modes() -> None:
         ),
         Path("sub"),
     )
+    assert parseArgs(["changelog", "--release=break"]) == (
+        ReleaseOptions(changelog=True, changelogRelease="break"),
+        None,
+    )
+    assert parseArgs(["changelog", "--release", "v2.1.0", "--dry-run", "docs/CHANGES.md", "-C", "sub"]) == (
+        ReleaseOptions(
+            changelog=True,
+            changelogRelease="v2.1.0",
+            changelogFilename="docs/CHANGES.md",
+            dryRun=True,
+        ),
+        Path("sub"),
+    )
 
     for badArgv in (
         [],
@@ -365,7 +378,10 @@ def test_parse_args_modes() -> None:
         ["changelog", "--target", "1.2.3"],
         ["changelog", "--extract", "--dry-run"],
         ["changelog", "--extract", "--force"],
+        ["changelog", "--extract", "--release=break"],
         ["changelog", "--extract", "a.md", "b.md"],
+        ["changelog", "--release=break", "--force"],
+        ["changelog", "--release=break", "--target", "1.2.3"],
         ["changelog", "--test"],
         ["changelog", "--skip-lint"],
         ["changelog", "--skip-changelog"],

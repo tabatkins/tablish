@@ -46,6 +46,7 @@ tablish info                            # display resolved publish metadata (exp
 tablish resume                          # finish remaining upload and/or git steps after a failure
 tablish github-workflow [FILE]          # create .github/workflows/release.yml (or FILE) for GitHub Releases
 tablish changelog [FILE]                # create a starter CHANGELOG.md seeded from git history
+tablish changelog --release=TARGET      # promote Unreleased to TARGET (e.g. break, v2.1.0) + fresh Unreleased
 tablish changelog --extract [FILE]      # extract latest version's changelog notes (to FILE or stdout)
 ```
 
@@ -64,6 +65,8 @@ Creates `.github/workflows/release.yml` (or `.github/workflows/<FILENAME>` if an
 ### `tablish changelog [FILENAME]`
 
 Creates a starter Keep a Changelog file (defaulting to your configured `changelog-file` or `CHANGELOG.md`, or a custom relative path if `[FILENAME]` is provided). If the repository already has git tags matching `tag-format`, it seeds `## [Unreleased]` and dated `## [X.Y.Z] - YYYY-MM-DD` sections with commit subjects between tags (filtering out tablish's version-bump commits); otherwise it generates a minimal Keep a Changelog template. Supports `--dry-run` to preview without writing and `--force` to overwrite an existing changelog.
+
+Pass `--release=TARGET` (where `TARGET` is a bump type like `break`/`major`/`feature`/`minor`/`bugfix`/`patch`, an explicit `MAJOR.MINOR.PATCH` version, a `v`-prefixed version like `v2.1.0`, or a tag matching `tag-format`) to promote the current `Unreleased` section to a dated version heading and insert a fresh `Unreleased` section above it (supporting `--dry-run` to preview).
 
 Pass `--extract [FILENAME]` to extract a version's release notes from the existing changelog instead—writing to `[FILENAME]` if provided or printing to stdout otherwise. By default `--extract` extracts the latest version section in the changelog (after `## [Unreleased]`, even if it is ahead of your current `semver-file`); pass `--target VERSION_OR_TAG` to extract a specific semver version or tag matching `tag-format`.
 

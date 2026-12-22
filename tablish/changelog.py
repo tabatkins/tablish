@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 import textwrap
 from dataclasses import dataclass
@@ -23,6 +24,13 @@ _SECTION_BOUNDARY_RE: t.Final[re.Pattern[str]] = re.compile(r"^#{1,2}(?:$|[ \t])
 _ANY_VERSION_HEADING_RE: t.Final[re.Pattern[str]] = re.compile(
     r"^##[ \t]+(?:\[[vV]?(?P<bracketed>[0-9]+\.[0-9]+\.[0-9]+)\](?:\([^)]*\))?"
     + r"|[vV]?(?P<plain>[0-9]+\.[0-9]+\.[0-9]+))(?:$|[ \t]|[:(\[,])",
+)
+_UNRELEASED_HEADING_RE: t.Final[re.Pattern[str]] = re.compile(
+    r"^##[ \t]+(?P<bracketed>\[unreleased\](?:\([^)]*\))?|unreleased)(?:$|[ \t]|[:(\[,])",
+    flags=re.IGNORECASE,
+)
+_VERSION_HEADING_STYLE_RE: t.Final[re.Pattern[str]] = re.compile(
+    r"^##[ \t]+(?P<bracket>\[)?(?P<vprefix>[vV])?[0-9]+\.[0-9]+\.[0-9]+",
 )
 _CHANGELOG_HEADER: t.Final[str] = textwrap.dedent(
     """\
@@ -64,6 +72,24 @@ class ChangelogResult:
     tagCount: int
     dryRun: bool
     overwritten: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ChangelogPromoteResult:
+    """Summary of promoting an Unreleased changelog section to a dated release heading."""
+
+    path: Path
+    version: str
+    heading: str
+    content: str
+    dryRun: bool
+
+
+class PromotedChangelog(t.NamedTuple):
+    """Rendered changelog content and generated release heading from promoting Unreleased."""
+
+    content: str
+    heading: str
 
 
 class GitChangelogEntries(t.NamedTuple):
@@ -265,6 +291,180 @@ def extractChangelog(
         outputPath.write_text(section.body + "\n", encoding="utf-8")
 
     return section
+
+
+def renderPromotedChangelog(
+    content: str,
+    version: str,
+    *,
+    releaseDate: datetime.date | None = None,
+    path: Path = Path(DEFAULT_CHANGELOG_FILE),
+) -> PromotedChangelog:
+    """Promote the Unreleased H2 section to version with date and insert a fresh Unreleased heading above it."""
+    relDisplay = path.as_posix()
+    existingSection = extractChangelogSection(content, version, path=path)
+    if existingSection is not None:
+        msg = f"{relDisplay} already has a section for version {version} ({existingSection.heading!r})."
+        raise ReleaseError(msg)
+
+    rawLines = content.splitlines(keepends=True)
+    fenceChar: str | None = None
+    fenceLen = 0
+    unreleasedIdx: int | None = None
+    unreleasedBracketed = True
+    bodyLines: list[str] = []
+
+    for idx, rawLine in enumerate(rawLines):
+        lineBody = rawLine.rstrip("\r\n")
+        fenceMatch = _FENCE_RE.match(lineBody)
+        if fenceChar is not None:
+            if (
+                fenceMatch is not None
+                and fenceMatch.group(1)[0] == fenceChar
+                and len(fenceMatch.group(1)) >= fenceLen
+                and not fenceMatch.group(2).strip()
+            ):
+                fenceChar = None
+                fenceLen = 0
+            if unreleasedIdx is not None:
+                bodyLines.append(lineBody)
+            continue
+
+        if fenceMatch is not None and (fenceMatch.group(1)[0] != "`" or "`" not in fenceMatch.group(2)):
+            fenceChar = fenceMatch.group(1)[0]
+            fenceLen = len(fenceMatch.group(1))
+            if unreleasedIdx is not None:
+                bodyLines.append(lineBody)
+            continue
+
+        if unreleasedIdx is None:
+            unreleasedMatch = _UNRELEASED_HEADING_RE.match(lineBody)
+            if unreleasedMatch is not None:
+                unreleasedIdx = idx
+                unreleasedBracketed = unreleasedMatch.group("bracketed").startswith("[")
+        elif _SECTION_BOUNDARY_RE.match(lineBody):
+            break
+        else:
+            bodyLines.append(lineBody)
+
+    if unreleasedIdx is None:
+        msg = f"No 'Unreleased' section found in {relDisplay}."
+        raise ReleaseError(msg)
+
+    if not "\n".join(bodyLines).strip():
+        msg = (
+            f"The 'Unreleased' section in {relDisplay} is empty.\n"
+            + "Add release notes under the Unreleased section before promoting it to a release."
+        )
+        raise ReleaseError(msg)
+
+    useBrackets = unreleasedBracketed
+    vPrefix = ""
+    latestExisting = extractLatestChangelogSection(content, path=path)
+    if latestExisting is not None:
+        styleMatch = _VERSION_HEADING_STYLE_RE.match(latestExisting.heading)
+        if styleMatch is not None:
+            useBrackets = styleMatch.group("bracket") is not None
+            vPrefix = styleMatch.group("vprefix") or ""
+
+    dateStr = (releaseDate if releaseDate is not None else datetime.date.today()).isoformat()
+    freshUnreleased = "## [Unreleased]" if unreleasedBracketed else "## Unreleased"
+    versionToken = f"[{vPrefix}{version}]" if useBrackets else f"{vPrefix}{version}"
+    newHeading = f"## {versionToken} - {dateStr}"
+
+    matchedRaw = rawLines[unreleasedIdx]
+    matchedBody = matchedRaw.rstrip("\r\n")
+    eol = matchedRaw[len(matchedBody) :] or "\n"
+    rawLines[unreleasedIdx] = f"{freshUnreleased}{eol}{eol}{newHeading}{eol}"
+    return PromotedChangelog(content="".join(rawLines), heading=newHeading)
+
+
+def promoteUnreleasedChangelog(
+    target: str,
+    *,
+    projectRoot: Path | None = None,
+    config: TablishConfig | None = None,
+    filename: str | None = None,
+    releaseDate: datetime.date | None = None,
+    dryRun: bool = False,
+    onMessage: t.MessageCallback | None = None,
+) -> ChangelogPromoteResult:
+    """Promote the Unreleased changelog section to the target release version and add a fresh Unreleased section."""
+    root = (projectRoot or Path.cwd()).resolve()
+    if config is not None:
+        resolvedConfig = config
+    elif (root / "pyproject.toml").is_file() or (root / TABLISH_KDL_FILENAME).is_file():
+        resolvedConfig = loadConfig(root)
+    else:
+        resolvedConfig = TablishConfig(hasPyproject=False)
+
+    if filename is None and not resolvedConfig.changelogEnabled:
+        msg = "Changelog is disabled in your tablish config (`changelog-file = false`)."
+        raise ReleaseError(msg)
+
+    if filename is not None:
+        explicitRelPath = resolveChangelogOutputPath(filename)
+        resolvedRelPath = findChangelogFile(root, explicitRelPath)
+        missingLabel = explicitRelPath.as_posix()
+    else:
+        resolvedRelPath = findChangelogFile(root, resolvedConfig.changelogFile)
+        missingLabel = (
+            resolvedConfig.changelogFile.as_posix()
+            if resolvedConfig.changelogFile is not None
+            else DEFAULT_CHANGELOG_FILE
+        )
+
+    if resolvedRelPath is None:
+        if filename is not None or resolvedConfig.changelogFile is not None:
+            msg = f"Changelog file '{missingLabel}' was not found in {root}."
+        else:
+            msg = f"No {DEFAULT_CHANGELOG_FILE} found in {root}."
+        raise ReleaseError(msg)
+
+    newVersion = versionMod.resolveReleaseTargetVersion(
+        target,
+        semverPath=root / resolvedConfig.semverFile,
+        isPyproject=versionMod.isPyprojectVersionFile(resolvedConfig.semverFile),
+        tagFormat=resolvedConfig.tagFormat,
+    )
+    fullPath = root / resolvedRelPath
+    relDisplay = resolvedRelPath.as_posix()
+    try:
+        content = fullPath.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Error reading {relDisplay}: {exc}"
+        raise ReleaseError(msg) from exc
+
+    updatedContent, newHeading = renderPromotedChangelog(
+        content,
+        newVersion,
+        releaseDate=releaseDate,
+        path=resolvedRelPath,
+    )
+
+    if dryRun:
+        _emit(onMessage, f"Dry run: would promote Unreleased in {relDisplay} to {newHeading!r}:\n")
+        _emit(onMessage, updatedContent.rstrip("\n"))
+        return ChangelogPromoteResult(
+            path=resolvedRelPath,
+            version=newVersion,
+            heading=newHeading,
+            content=updatedContent,
+            dryRun=True,
+        )
+
+    fullPath.write_text(updatedContent, encoding="utf-8")
+    _emit(
+        onMessage,
+        f"Updated {relDisplay}: promoted Unreleased to {newHeading!r} and added a fresh Unreleased section.",
+    )
+    return ChangelogPromoteResult(
+        path=resolvedRelPath,
+        version=newVersion,
+        heading=newHeading,
+        content=updatedContent,
+        dryRun=False,
+    )
 
 
 def verifyChangelogEntry(

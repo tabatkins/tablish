@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import pytest
 
 from tablish import (
     DEFAULT_CHANGELOG_FILE,
+    ChangelogPromoteResult,
     ChangelogReleaseEntry,
     ChangelogResult,
     ChangelogSection,
@@ -27,7 +29,9 @@ from tablish import (
     extractLatestChangelogSection,
     findChangelogFile,
     main,
+    promoteUnreleasedChangelog,
     release as releaseMod,
+    renderPromotedChangelog,
     renderStarterChangelog,
     resolveChangelogOutputPath,
     resumeRelease,
@@ -536,11 +540,20 @@ def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
         createRelease(ReleaseOptions(extractChangelog=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelogTarget"):
         createRelease(ReleaseOptions(bump="bugfix", changelogTarget="1.2.3"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogRelease"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogRelease="break"), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelog options"):
         resumeRelease(ReleaseOptions(resume=True, extractChangelog=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelog options"):
+        resumeRelease(ReleaseOptions(resume=True, changelogRelease="break"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
         createGithubReleaseWorkflow(
             ReleaseOptions(githubWorkflow=True, changelogTarget="v1.2.3"),
+            projectRoot=repo,
+        )
+    with pytest.raises(ReleaseError, match="changelog options"):
+        createGithubReleaseWorkflow(
+            ReleaseOptions(githubWorkflow=True, changelogRelease="v1.2.3"),
             projectRoot=repo,
         )
 
@@ -770,3 +783,157 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
     emptyDir.mkdir()
     with pytest.raises(ReleaseError, match=r"No CHANGELOG\.md found"):
         extractChangelog(projectRoot=emptyDir)
+
+
+def test_render_promoted_changelog_styles_fences_and_crlf() -> None:
+    """Promote Unreleased while preserving file heading style, fenced blocks, and CRLF endings."""
+    fixedDate = datetime.date(2026, 12, 22)
+
+    # Standard Keep a Changelog with fenced code blocks and CRLF.
+    keepContent = textwrap.dedent(
+        """\
+        # Changelog
+
+        ```md
+        ## [Unreleased]
+        ## [1.4.0]
+        ```
+
+        ## [Unreleased]
+
+        ### Added
+        - Cool feature.
+
+        ## [1.3.0] - 2026-12-01
+
+        - Old release.
+        """,
+    ).replace("\n", "\r\n")
+    promotedResult = renderPromotedChangelog(keepContent, "1.4.0", releaseDate=fixedDate)
+    assert promotedResult.heading == "## [1.4.0] - 2026-12-22"
+    assert (
+        "## [Unreleased]\r\n\r\n## [1.4.0] - 2026-12-22\r\n\r\n### Added\r\n- Cool feature.\r\n"
+        in promotedResult.content
+    )
+    assert extractChangelogSection(promotedResult.content, "1.4.0") is not None
+
+    # Unbracketed heading with v-prefixed existing version style.
+    vContent = "# Changelog\n\n## Unreleased\n\n- Fix crash.\n\n## v1.3.0 - 2026-12-01\n- Prev.\n"
+    vPromoted, vHeading = renderPromotedChangelog(vContent, "1.3.1", releaseDate=fixedDate)
+    assert vHeading == "## v1.3.1 - 2026-12-22"
+    assert "## Unreleased\n\n## v1.3.1 - 2026-12-22\n\n- Fix crash.\n" in vPromoted
+
+    # Bracketed + v-prefixed existing version style.
+    bvContent = "# Changelog\n\n## [Unreleased]\n- Thing.\n\n## [v1.0.0] - 2026-01-01\n- Init.\n"
+    bvPromoted, bvHeading = renderPromotedChangelog(bvContent, "1.1.0", releaseDate=fixedDate)
+    assert bvHeading == "## [v1.1.0] - 2026-12-22"
+    assert "## [Unreleased]\n\n## [v1.1.0] - 2026-12-22\n- Thing.\n" in bvPromoted
+
+    # Unbracketed without prior versions.
+    plainContent = "# Changelog\n\n## Unreleased\n\n- Initial.\n"
+    plainPromoted, plainHeading = renderPromotedChangelog(plainContent, "0.1.0", releaseDate=fixedDate)
+    assert plainHeading == "## 0.1.0 - 2026-12-22"
+    assert "## Unreleased\n\n## 0.1.0 - 2026-12-22\n\n- Initial.\n" in plainPromoted
+
+    # Reject missing Unreleased, empty Unreleased, and duplicate version.
+    with pytest.raises(ReleaseError, match="No 'Unreleased' section found"):
+        renderPromotedChangelog("# Changelog\n\n## [1.0.0]\n- Init.\n", "1.1.0", releaseDate=fixedDate)
+    with pytest.raises(ReleaseError, match="is empty"):
+        renderPromotedChangelog(
+            "# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n- Init.\n",
+            "1.1.0",
+            releaseDate=fixedDate,
+        )
+    with pytest.raises(ReleaseError, match=r"already has a section for version 1\.3\.0"):
+        renderPromotedChangelog(keepContent, "1.3.0", releaseDate=fixedDate)
+
+
+def test_promote_unreleased_changelog_targets_dry_run_and_cli(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Promote Unreleased via bump types, explicit/v-prefixed versions, custom tags, dry-run, and CLI."""
+    fixedDate = datetime.date(2026, 12, 22)
+    initialChangelog = textwrap.dedent(
+        """\
+        # Changelog
+
+        ## [Unreleased]
+
+        - Breaking API improvement.
+
+        ## [1.2.3] - 2026-12-01
+
+        - Previous release.
+        """,
+    )
+    repo, _ = _createRepoWithChangelog(tmp_path, name="promote", changelogContent=initialChangelog)
+
+    # Dry-run with bump type (`break` -> 2.0.0 from semver.txt 1.2.3) previews without mutating file.
+    dryMessages: list[str] = []
+    dryResult = promoteUnreleasedChangelog(
+        "break",
+        projectRoot=repo,
+        releaseDate=fixedDate,
+        dryRun=True,
+        onMessage=dryMessages.append,
+    )
+    assert dryResult == ChangelogPromoteResult(
+        path=Path("CHANGELOG.md"),
+        version="2.0.0",
+        heading="## [2.0.0] - 2026-12-22",
+        content=dryResult.content,
+        dryRun=True,
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == initialChangelog
+    assert any("would promote Unreleased in CHANGELOG.md to '## [2.0.0] - 2026-12-22'" in m for m in dryMessages)
+
+    # Verify other bump types and explicit/v-prefixed targets resolve properly in dry-run.
+    assert (
+        promoteUnreleasedChangelog("feature", projectRoot=repo, releaseDate=fixedDate, dryRun=True).version == "1.3.0"
+    )
+    assert promoteUnreleasedChangelog("bugfix", projectRoot=repo, releaseDate=fixedDate, dryRun=True).version == "1.2.4"
+    assert promoteUnreleasedChangelog("v2.1.0", projectRoot=repo, releaseDate=fixedDate, dryRun=True).version == "2.1.0"
+    assert promoteUnreleasedChangelog("2.1.0", projectRoot=repo, releaseDate=fixedDate, dryRun=True).version == "2.1.0"
+
+    # Real CLI run with `--release=v2.1.0` writes file and integrates with verify + extract.
+    assert main(["changelog", "--release=v2.1.0", "-C", str(repo)]) == 0
+    cliOut = capsys.readouterr().out
+    assert "promoted Unreleased to '## [2.1.0] - " in cliOut
+    verified = verifyChangelogEntry(repo, "2.1.0")
+    assert verified is not None
+    assert verified.body == "- Breaking API improvement."
+    assert extractChangelog(projectRoot=repo).version == "2.1.0"
+
+    # Running again immediately fails because the newly added Unreleased section is empty.
+    assert main(["changelog", "--release=bugfix", "-C", str(repo)]) == 1
+    assert "is empty" in capsys.readouterr().err
+
+    # Custom tag-format and explicit filename override.
+    customFile = repo / "docs" / "HISTORY.md"
+    customFile.parent.mkdir()
+    customFile.write_text("# History\n\n## [Unreleased]\n- Custom entry.\n", encoding="utf-8")
+    (repo / "tablish.kdl").write_text('tag-format "release-{version}"\nchangelog-file #false\n', encoding="utf-8")
+
+    # Disabled changelog-file without explicit filename raises error.
+    with pytest.raises(ReleaseError, match="Changelog is disabled"):
+        promoteUnreleasedChangelog("release-3.0.0", projectRoot=repo, releaseDate=fixedDate)
+
+    # Explicit filename works even when changelog-file is disabled, and matches custom tag-format.
+    customResult = promoteUnreleasedChangelog(
+        "release-3.0.0",
+        projectRoot=repo,
+        filename="docs/HISTORY.md",
+        releaseDate=fixedDate,
+    )
+    assert customResult.version == "3.0.0"
+    assert "## [Unreleased]\n\n## [3.0.0] - 2026-12-22\n- Custom entry.\n" in customFile.read_text(encoding="utf-8")
+
+    # Missing semver-file for bump target, invalid target, and missing changelog fail cleanly.
+    (repo / "semver.txt").unlink()
+    with pytest.raises(ReleaseError, match=r"Could not find semver\.txt"):
+        promoteUnreleasedChangelog("feature", projectRoot=repo, filename="docs/HISTORY.md")
+    with pytest.raises(ReleaseError, match="Invalid release target"):
+        promoteUnreleasedChangelog("nonsense", projectRoot=repo, filename="docs/HISTORY.md")
+    with pytest.raises(ReleaseError, match="was not found"):
+        promoteUnreleasedChangelog("1.0.0", projectRoot=repo, filename="docs/MISSING.md")
