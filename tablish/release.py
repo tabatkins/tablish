@@ -22,7 +22,6 @@ from .config import (
 )
 from .git import ensureSecretsGitIgnored, getDirtyFiles, gitTagExists
 from .pending import PendingRelease, loadPendingRelease
-from .version import bumpSemver as bumpSemver, parseSemver as parseSemver
 
 _DIST_FILE_SUFFIXES: t.Final[tuple[str, ...]] = (".whl", ".tar.gz", ".zip")
 
@@ -31,6 +30,7 @@ _DIST_FILE_SUFFIXES: t.Final[tuple[str, ...]] = (".whl", ".tar.gz", ".zip")
 class ReleaseOptions:
     """Options controlling a single release invocation."""
 
+    target: str | None = None
     bump: t.BumpType | None = None
     version: t.Semver | None = None
     test: bool = False
@@ -61,16 +61,6 @@ class ReleaseResult:
     dryRun: bool
     test: bool
     builtFiles: tuple[Path, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class _VersionPlan:
-    """Computed version transition and original semver file contents for rollback."""
-
-    originalContent: str
-    currentVersion: str
-    newVersion: str
-    releaseKind: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,42 +573,13 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
     if options.force:
         msg = "--force is only supported with 'github-workflow' or 'changelog'."
         raise ReleaseError(msg)
-    if options.bump is None and options.version is None:
-        msg = "Either a bump type (break/major, feature/minor, bugfix/patch) or an explicit version is required."
+    targetCount = sum(1 for item in (options.target, options.bump, options.version) if item is not None)
+    if targetCount == 0:
+        msg = "Either a bump type (break/major, feature/minor, bugfix/patch), an explicit version, or a target is required."
         raise ReleaseError(msg)
-    if options.bump is not None and options.version is not None:
-        msg = "Cannot specify both a bump type and an explicit version."
+    if targetCount > 1:
+        msg = "Cannot specify more than one of target, bump, and version."
         raise ReleaseError(msg)
-
-
-def _resolveTargetVersion(semverPath: Path, options: ReleaseOptions, *, isPyproject: bool) -> _VersionPlan:
-    """Read the current version file and compute the target version for this release."""
-    originalContent = semverPath.read_text(encoding="utf-8")
-    currentVersion = versionMod.readVersionFromContent(
-        originalContent,
-        isPyproject=isPyproject,
-        sourceLabel=semverPath.name,
-    )
-    semver = parseSemver(currentVersion)
-
-    if options.version is not None:
-        major, minor, patch = options.version
-        if major < 0 or minor < 0 or patch < 0:
-            msg = "Invalid version: version components must be non-negative."
-            raise ReleaseError(msg)
-        newVersion = f"{major}.{minor}.{patch}"
-        releaseKind = "explicit"
-    else:
-        assert options.bump is not None
-        newVersion = bumpSemver(semver, options.bump)
-        releaseKind = options.bump
-
-    return _VersionPlan(
-        originalContent=originalContent,
-        currentVersion=currentVersion,
-        newVersion=newVersion,
-        releaseKind=releaseKind,
-    )
 
 
 def _resolveReleaseTools(config: TablishConfig, options: ReleaseOptions, projectRoot: Path) -> _ReleaseTools:
@@ -858,6 +819,15 @@ def createRelease(
 
     root = (projectRoot or Path.cwd()).resolve()
     resolvedConfig = config if config is not None else loadConfig(root)
+
+    bump = options.bump
+    explicitVersion = options.version
+    if options.target is not None:
+        bump, explicitVersion = versionMod.parseReleaseTarget(
+            options.target,
+            tagFormat=resolvedConfig.tagFormat,
+        )
+
     git.ensureInProjectRoot(root, resolvedConfig.projectName)
 
     if not options.dryRun and not options.test:
@@ -887,7 +857,12 @@ def createRelease(
             raise ReleaseError(msg)
 
     isPyprojectVersion = versionMod.isPyprojectVersionFile(resolvedConfig.semverFile)
-    versionPlan = _resolveTargetVersion(semverPath, options, isPyproject=isPyprojectVersion)
+    versionPlan = versionMod.planReleaseVersion(
+        semverPath,
+        isPyproject=isPyprojectVersion,
+        bump=bump,
+        version=explicitVersion,
+    )
     updatedVersionContent = versionMod.renderUpdatedVersionContent(
         versionPlan.originalContent,
         versionPlan.newVersion,
@@ -1149,6 +1124,9 @@ def resumeRelease(
 ) -> ReleaseResult:
     """Finish pending upload and/or git commit/tag/push steps after an interrupted release."""
     opts = options if options is not None else ReleaseOptions(resume=True)
+    if opts.target is not None or opts.bump is not None or opts.version is not None:
+        msg = "Cannot combine 'resume' with a release target."
+        raise ReleaseError(msg)
     if opts.test:
         msg = "Cannot combine 'resume' with --test."
         raise ReleaseError(msg)

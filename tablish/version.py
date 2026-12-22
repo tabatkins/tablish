@@ -8,6 +8,7 @@ import json
 import re
 import string
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import git, t
@@ -15,6 +16,14 @@ from .config import ReleaseError
 
 _PYPROJECT_NAME: t.Final[str] = "pyproject.toml"
 _SEMVER_REGEX_PATTERN: t.Final[str] = r"[0-9]+\.[0-9]+\.[0-9]+"
+BUMP_TYPES: t.Final[dict[str, t.BumpType]] = {
+    "break": "break",
+    "major": "major",
+    "feature": "feature",
+    "minor": "minor",
+    "bugfix": "bugfix",
+    "patch": "patch",
+}
 _ROOT_LOCK_SOURCES: t.Final[tuple[dict[str, str], ...]] = (
     {"editable": "."},
     {"virtual": "."},
@@ -28,6 +37,23 @@ _VERSION_ASSIGN_RE: t.Final[re.Pattern[str]] = re.compile(
 _ROOT_SOURCE_RE: t.Final[re.Pattern[str]] = re.compile(
     r'^\s*source\s*=\s*\{\s*(?:editable|virtual|directory)\s*=\s*(["\'])\.\1\s*\}\s*(?:#.*)?$',
 )
+
+
+@dataclass(frozen=True, slots=True)
+class VersionPlan:
+    """Computed version transition and original semver file contents for rollback."""
+
+    originalContent: str
+    currentVersion: str
+    newVersion: str
+    releaseKind: str
+
+
+class ParsedReleaseTarget(t.NamedTuple):
+    """A parsed release target: either a bump type or an explicit semantic version."""
+
+    bump: t.BumpType | None
+    version: t.Semver | None
 
 
 class TagFormatSegment(t.NamedTuple):
@@ -72,6 +98,128 @@ def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
         return f"{major}.{minor}.{patch + 1}"
     msg = f"Unknown bump type: {bumpType}"
     raise ReleaseError(msg)
+
+
+def formatSemver(semver: t.Semver) -> str:
+    """Validate and format a Semver tuple as MAJOR.MINOR.PATCH."""
+    major, minor, patch = semver
+    if major < 0 or minor < 0 or patch < 0:
+        msg = "Invalid version: version components must be non-negative."
+        raise ReleaseError(msg)
+    return f"{major}.{minor}.{patch}"
+
+
+def parseVersionOrTag(raw: str, *, tagFormat: str | None = None) -> t.Semver:
+    """Parse a MAJOR.MINOR.PATCH version, optional v-prefixed version, or tag matching tagFormat."""
+    cleaned = raw.strip()
+    if not cleaned:
+        msg = "Version or tag must be a non-empty string."
+        raise ReleaseError(msg)
+
+    if tagFormat is not None:
+        tagRegex = re.compile(tagFormatToRegex(tagFormat))
+        tagMatch = tagRegex.fullmatch(cleaned)
+        if tagMatch is not None:
+            extracted = tagMatch.groupdict().get("version")
+            if extracted:
+                return parseSemver(extracted)
+
+    semverCandidate = cleaned[1:] if cleaned[:1] in ("v", "V") else cleaned
+    try:
+        return parseSemver(semverCandidate)
+    except ReleaseError:
+        if tagFormat is not None:
+            msg = f"Invalid version or tag {raw!r}: expected MAJOR.MINOR.PATCH or a tag matching {tagFormat!r}."
+        else:
+            msg = f"Invalid version {raw!r}: expected MAJOR.MINOR.PATCH."
+        raise ReleaseError(msg) from None
+
+
+def parseReleaseTarget(
+    raw: str,
+    *,
+    tagFormat: str | None = None,
+) -> ParsedReleaseTarget:
+    """Parse a release target string into a ParsedReleaseTarget(bump, version)."""
+    cleaned = raw.strip()
+    if not cleaned:
+        msg = "Release target must be a non-empty bump type, version, or tag."
+        raise ReleaseError(msg)
+
+    bumpType = BUMP_TYPES.get(cleaned)
+    if bumpType is not None:
+        return ParsedReleaseTarget(bump=bumpType, version=None)
+
+    try:
+        return ParsedReleaseTarget(bump=None, version=parseVersionOrTag(cleaned, tagFormat=tagFormat))
+    except ReleaseError:
+        expected = (
+            "'break'/'major', 'feature'/'minor', 'bugfix'/'patch', "
+            + f"a MAJOR.MINOR.PATCH version, or a tag matching {tagFormat!r}"
+            if tagFormat is not None
+            else "'break'/'major', 'feature'/'minor', 'bugfix'/'patch', or a MAJOR.MINOR.PATCH version"
+        )
+        msg = f"Invalid release target {raw!r}: expected {expected}."
+        raise ReleaseError(msg) from None
+
+
+def resolveReleaseTargetVersion(
+    rawTarget: str,
+    *,
+    semverPath: Path,
+    isPyproject: bool,
+    tagFormat: str | None = None,
+) -> str:
+    """Resolve a release target (bump type, version, or tag) to a MAJOR.MINOR.PATCH string."""
+    bump, explicitVersion = parseReleaseTarget(rawTarget, tagFormat=tagFormat)
+    if explicitVersion is not None:
+        return formatSemver(explicitVersion)
+    assert bump is not None
+    if not semverPath.is_file():
+        msg = f"Could not find {semverPath.name} in {semverPath.parent} to compute '{rawTarget.strip()}' bump."
+        raise ReleaseError(msg)
+    currentVersion = readVersionFromFile(semverPath, isPyproject=isPyproject)
+    return bumpSemver(parseSemver(currentVersion), bump)
+
+
+def planReleaseVersion(
+    semverPath: Path,
+    *,
+    isPyproject: bool,
+    target: str | None = None,
+    bump: t.BumpType | None = None,
+    version: t.Semver | None = None,
+    tagFormat: str | None = None,
+) -> VersionPlan:
+    """Read semverPath and compute the VersionPlan from a target string, bump type, or explicit version."""
+    if target is not None:
+        if bump is not None or version is not None:
+            msg = "Cannot combine target with bump or version."
+            raise ReleaseError(msg)
+        bump, version = parseReleaseTarget(target, tagFormat=tagFormat)
+
+    originalContent = semverPath.read_text(encoding="utf-8")
+    currentVersion = readVersionFromContent(
+        originalContent,
+        isPyproject=isPyproject,
+        sourceLabel=semverPath.name,
+    )
+    currentSemver = parseSemver(currentVersion)
+
+    if version is not None:
+        newVersion = formatSemver(version)
+        releaseKind = "explicit"
+    else:
+        assert bump is not None
+        newVersion = bumpSemver(currentSemver, bump)
+        releaseKind = bump
+
+    return VersionPlan(
+        originalContent=originalContent,
+        currentVersion=currentVersion,
+        newVersion=newVersion,
+        releaseKind=releaseKind,
+    )
 
 
 def parseTagFormat(tagFormat: str) -> list[TagFormatSegment]:

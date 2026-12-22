@@ -203,28 +203,6 @@ def extractLatestChangelogSection(
     return _extractSectionMatching(content, _matchAnyVersion, path=path)
 
 
-def _resolveExtractVersion(rawTarget: str, tagFormat: str) -> str:
-    """Resolve an explicit --target argument (tag matching tagFormat, or MAJOR.MINOR.PATCH) to a semver string."""
-    cleaned = rawTarget.strip()
-    if not cleaned:
-        msg = "Target version or tag must be a non-empty string."
-        raise ReleaseError(msg)
-
-    tagRegex = re.compile(versionMod.tagFormatToRegex(tagFormat))
-    tagMatch = tagRegex.fullmatch(cleaned)
-    if tagMatch is not None:
-        extracted = tagMatch.groupdict().get("version")
-        if extracted:
-            return extracted
-
-    try:
-        major, minor, patch = versionMod.parseSemver(cleaned)
-    except ReleaseError:
-        msg = f"Invalid version or tag {rawTarget!r}: " + f"expected MAJOR.MINOR.PATCH or a tag matching {tagFormat!r}."
-        raise ReleaseError(msg) from None
-    return f"{major}.{minor}.{patch}"
-
-
 def extractChangelog(
     *,
     projectRoot: Path | None = None,
@@ -262,7 +240,9 @@ def extractChangelog(
         raise ReleaseError(msg) from exc
 
     if target is not None:
-        version = _resolveExtractVersion(target, resolvedConfig.tagFormat)
+        version = versionMod.formatSemver(
+            versionMod.parseVersionOrTag(target, tagFormat=resolvedConfig.tagFormat),
+        )
         section = extractChangelogSection(content, version, path=resolvedRelPath)
         if section is None:
             msg = f"No section for version {version} found in {relDisplay}."

@@ -5,7 +5,7 @@ A typed Python 3.12+ CLI tool for releasing Python packages to PyPI, configured 
 ## What it does
 
 1. Verifies you are at the root of the expected git repository with a clean working tree.
-2. Reads and bumps your version (`[project].version` in `pyproject.toml`, or a plain-text semver file) via `break`/`major`, `feature`/`minor`, `bugfix`/`patch`, or an explicit `MAJOR.MINOR.PATCH` version, and keeps the root package version in `uv.lock` in sync when present.
+2. Reads and bumps your version (`[project].version` in `pyproject.toml`, or a plain-text semver file) via `break`/`major`, `feature`/`minor`, `bugfix`/`patch`, an explicit `MAJOR.MINOR.PATCH` / `vMAJOR.MINOR.PATCH` version, or a tag matching `tag-format`, and keeps the root package version in `uv.lock` in sync when present.
 3. If a `CHANGELOG.md` (or configured `changelog-file`) exists, verifies that it contains a non-empty `##` section for the target version (erroring on real releases, warning on `--dry-run` / `--test`; bypass with `--skip-changelog`).
 4. Runs your project's lint/test command (or `check-manifest` for setuptools projects when `--skip-lint` is passed) and verifies it leaves the working tree clean.
 5. Optionally generates extra version/metadata files (and rolls them back automatically on `--dry-run`, `--test`, or failure).
@@ -37,7 +37,7 @@ Run `tablish` from your project's root directory (or pass `-C PATH`):
 tablish release bugfix                  # bump patch version (or `patch`) and publish to pypi.org
 tablish release feature --dry-run       # bump minor version (or `minor`) without uploading or committing
 tablish release break --test            # bump major version (or `major`), upload to test.pypi.org, and roll back
-tablish release 2.0.0                   # release an explicit version
+tablish release 2.0.0                   # release an explicit version (also accepts `v2.0.0` or configured tag-format)
 tablish release bugfix --skip-lint      # skip lint command (still runs check-manifest if enabled)
 tablish release bugfix --skip-changelog # skip verifying a matching section in CHANGELOG.md
 tablish release bugfix --no-tag         # skip creating/pushing a git tag

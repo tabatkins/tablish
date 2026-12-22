@@ -199,6 +199,9 @@ def createGithubReleaseWorkflow(
 ) -> WorkflowResult:
     """Create (or preview with --dry-run) the GitHub Actions release workflow file."""
     opts = options if options is not None else ReleaseOptions(githubWorkflow=True)
+    if opts.target is not None or opts.bump is not None or opts.version is not None:
+        msg = "Cannot combine 'github-workflow' with a release target."
+        raise ReleaseError(msg)
     if opts.test or opts.skipLint or opts.skipChangelog or opts.noTag or opts.verbosePypi:
         msg = (
             "Cannot combine 'github-workflow' with --test, --skip-lint, --skip-changelog, --no-tag, or --verbose-pypi."

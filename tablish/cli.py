@@ -12,18 +12,9 @@ from . import t
 from .changelog import createStarterChangelog, extractChangelog
 from .config import ReleaseError
 from .info import MetadataItem, ReleaseMetadata, collectReleaseMetadata
-from .release import ReleaseOptions, createRelease, parseSemver, resumeRelease
+from .release import ReleaseOptions, createRelease, resumeRelease
 from .version import getPackageVersion
 from .workflow import createGithubReleaseWorkflow
-
-_BUMP_TYPES: t.Final[dict[str, t.BumpType]] = {
-    "break": "break",
-    "major": "major",
-    "feature": "feature",
-    "minor": "minor",
-    "bugfix": "bugfix",
-    "patch": "patch",
-}
 
 _VALUE_COLUMN_WIDTH: t.Final[int] = 38
 
@@ -44,13 +35,6 @@ class _BadgeStyle(t.NamedTuple):
 
     text: str
     color: str
-
-
-class _ParsedCliTarget(t.NamedTuple):
-    """Parsed CLI release target split into bump type or explicit semver."""
-
-    bump: t.BumpType | None
-    version: t.Semver | None
 
 
 class ParsedArgs(t.NamedTuple):
@@ -163,20 +147,6 @@ def formatReleaseMetadata(metadata: ReleaseMetadata, *, useColor: bool = False) 
     return "\n".join(lines)
 
 
-def _parseReleaseTarget(rawTarget: str) -> _ParsedCliTarget:
-    """Parse a release target string into _ParsedCliTarget(bump, version) for argparse."""
-    if rawTarget in _BUMP_TYPES:
-        return _ParsedCliTarget(bump=_BUMP_TYPES[rawTarget], version=None)
-    try:
-        return _ParsedCliTarget(bump=None, version=parseSemver(rawTarget))
-    except ReleaseError as exc:
-        msg = (
-            f"invalid release target {rawTarget!r}: expected 'break'/'major', "
-            + "'feature'/'minor', 'bugfix'/'patch', or a MAJOR.MINOR.PATCH version"
-        )
-        raise argparse.ArgumentTypeError(msg) from exc
-
-
 def _buildArgParser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for tablish."""
     commonParser = argparse.ArgumentParser(add_help=False)
@@ -215,9 +185,11 @@ def _buildArgParser() -> argparse.ArgumentParser:
     )
     releaseParser.add_argument(
         "target",
-        type=_parseReleaseTarget,
         metavar="{break,feature,bugfix,major,minor,patch,MAJOR.MINOR.PATCH}",
-        help="Bump type (break/major, feature/minor, bugfix/patch) or explicit MAJOR.MINOR.PATCH version.",
+        help=(
+            "Bump type (break/major, feature/minor, bugfix/patch), explicit MAJOR.MINOR.PATCH version, "
+            + "or tag matching tag-format."
+        ),
     )
     releaseParser.add_argument(
         "--test",
@@ -397,13 +369,10 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
     projectDir: Path | None = getattr(args, "project_dir", None)
 
     if args.command == "release":
-        bump: t.BumpType | None
-        explicitVersion: t.Semver | None
-        bump, explicitVersion = args.target
+        rawTarget: str = args.target
         return ParsedArgs(
             options=ReleaseOptions(
-                bump=bump,
-                version=explicitVersion,
+                target=rawTarget,
                 test=bool(args.test),
                 dryRun=bool(args.dry_run),
                 skipLint=bool(args.skip_lint),

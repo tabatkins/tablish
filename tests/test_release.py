@@ -30,7 +30,9 @@ from tablish import (
     loadPyPiToken,
     main,
     parseArgs,
+    parseReleaseTarget,
     parseSemver,
+    parseVersionOrTag,
     release as releaseMod,
     renderUpdatedUvLock,
     renderUpdatedVersionContent,
@@ -198,7 +200,7 @@ def _readToolLog(logPath: Path) -> list[dict[str, object]]:
 
 
 def test_parse_and_bump_semver() -> None:
-    """Parse valid semver strings, bump each component, and reject malformed versions."""
+    """Parse valid semver strings, bump each component, parse release targets, and reject malformed versions."""
     assert parseSemver("1.2.3\n") == Semver(1, 2, 3)
     assert bumpSemver(Semver(1, 2, 3), "bugfix") == "1.2.4"
     assert bumpSemver(Semver(1, 2, 3), "patch") == "1.2.4"
@@ -207,13 +209,28 @@ def test_parse_and_bump_semver() -> None:
     assert bumpSemver(Semver(1, 2, 3), "break") == "2.0.0"
     assert bumpSemver(Semver(1, 2, 3), "major") == "2.0.0"
 
+    assert parseVersionOrTag("1.2.3") == Semver(1, 2, 3)
+    assert parseVersionOrTag("v1.2.3") == Semver(1, 2, 3)
+    assert parseVersionOrTag("V1.2.3") == Semver(1, 2, 3)
+    assert parseVersionOrTag("release-2.4.0", tagFormat="release-{version}") == Semver(2, 4, 0)
+
+    assert parseReleaseTarget("feature") == ("feature", None)
+    assert parseReleaseTarget("2.0.5") == (None, Semver(2, 0, 5))
+    assert parseReleaseTarget("v2.0.5") == (None, Semver(2, 0, 5))
+    parsedCustom = parseReleaseTarget("release-2.0.5", tagFormat="release-{version}")
+    assert parsedCustom.bump is None
+    assert parsedCustom.version == Semver(2, 0, 5)
+
     for bad in ("1.2", "1.2.3.4", "1.a.3", "-1.0.0"):
         with pytest.raises(ReleaseError):
             parseSemver(bad)
+    for badTarget in ("", "invalid", "1.2", "info", "resume", "github-workflow", "changelog"):
+        with pytest.raises(ReleaseError):
+            parseReleaseTarget(badTarget, tagFormat="v{version}")
 
 
 def test_parse_args_modes() -> None:
-    """Verify CLI subcommand parsing, positional semver handling, -C placement, and invalid flag checks."""
+    """Verify CLI subcommand parsing, deferred release targets, -C placement, and invalid flag checks."""
     opts, projectDir = parseArgs(
         [
             "release",
@@ -229,7 +246,8 @@ def test_parse_args_modes() -> None:
         ],
     )
     assert opts == ReleaseOptions(
-        bump="feature",
+        target="feature",
+        bump=None,
         version=None,
         test=True,
         dryRun=True,
@@ -241,18 +259,19 @@ def test_parse_args_modes() -> None:
     assert projectDir == Path("sub")
 
     opts2, projectDir2 = parseArgs(["release", "2.0.5"])
-    assert opts2 == ReleaseOptions(bump=None, version=Semver(2, 0, 5), verbosePypi=False)
+    assert opts2 == ReleaseOptions(target="2.0.5", verbosePypi=False)
     assert projectDir2 is None
 
-    opts3, projectDir3 = parseArgs(["release", "--dry-run", "3.1.4"])
-    assert opts3 == ReleaseOptions(bump=None, version=Semver(3, 1, 4), dryRun=True)
+    opts3, projectDir3 = parseArgs(["release", "--dry-run", "v3.1.4"])
+    assert opts3 == ReleaseOptions(target="v3.1.4", dryRun=True)
     assert projectDir3 is None
 
-    assert parseArgs(["-C", "sub", "release", "break"]) == (ReleaseOptions(bump="break"), Path("sub"))
-    assert parseArgs(["release", "-C", "sub", "bugfix"]) == (ReleaseOptions(bump="bugfix"), Path("sub"))
-    assert parseArgs(["release", "major"]) == (ReleaseOptions(bump="major"), None)
-    assert parseArgs(["release", "minor"]) == (ReleaseOptions(bump="minor"), None)
-    assert parseArgs(["release", "patch"]) == (ReleaseOptions(bump="patch"), None)
+    assert parseArgs(["-C", "sub", "release", "break"]) == (ReleaseOptions(target="break"), Path("sub"))
+    assert parseArgs(["release", "-C", "sub", "bugfix"]) == (ReleaseOptions(target="bugfix"), Path("sub"))
+    assert parseArgs(["release", "major"]) == (ReleaseOptions(target="major"), None)
+    assert parseArgs(["release", "minor"]) == (ReleaseOptions(target="minor"), None)
+    assert parseArgs(["release", "patch"]) == (ReleaseOptions(target="patch"), None)
+    assert parseArgs(["release", "release-2.0.5"]) == (ReleaseOptions(target="release-2.0.5"), None)
     assert parseArgs(["info"]) == (ReleaseOptions(info=True), None)
     assert parseArgs(["info", "--test", "--no-tag", "-C", "sub"]) == (
         ReleaseOptions(test=True, noTag=True, info=True),
@@ -325,12 +344,6 @@ def test_parse_args_modes() -> None:
         ["2.0.5"],
         ["release"],
         ["release", "bugfix", "1.2.3"],
-        ["release", "invalid"],
-        ["release", "1.2"],
-        ["release", "info"],
-        ["release", "resume"],
-        ["release", "github-workflow"],
-        ["release", "changelog"],
         ["release", "--set-version", "2.0.5"],
         ["release", "bugfix", "--force"],
         ["--dry-run", "release", "bugfix"],
@@ -676,6 +689,25 @@ def test_cli_main_dry_run_and_error_exit_codes(
     capturedMinor = capsys.readouterr()
     assert "1.2.3 -> 1.3.0" in capturedMinor.out
     assert "Dry run succeeded" in capturedMinor.out
+
+    assert main(["release", "v2.1.0", "--dry-run", "-C", str(repo)]) == 0
+    capturedVPrefix = capsys.readouterr()
+    assert "1.2.3 -> 2.1.0" in capturedVPrefix.out
+    assert "Dry run succeeded" in capturedVPrefix.out
+
+    # Custom tag-format is accepted by `tablish release` via deferred target parsing.
+    (repo / "tablish.kdl").write_text('tag-format "release-{version}"\n', encoding="utf-8")
+    assert main(["release", "release-2.5.0", "--dry-run", "-C", str(repo)]) == 0
+    capturedCustomTag = capsys.readouterr()
+    assert "1.2.3 -> 2.5.0" in capturedCustomTag.out
+
+    # Invalid target fails right after loading config (even with an untracked file in the repo).
+    assert main(["release", "invalid", "-C", str(repo)]) == 1
+    assert "Invalid release target 'invalid'" in capsys.readouterr().err
+    (repo / "tablish.kdl").unlink()
+
+    with pytest.raises(ReleaseError, match="Cannot specify more than one"):
+        createRelease(ReleaseOptions(target="bugfix", bump="bugfix"), projectRoot=repo)
 
     emptyDir = tmp_path / "empty"
     emptyDir.mkdir()
