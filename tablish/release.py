@@ -43,6 +43,10 @@ class ReleaseOptions:
     resume: bool = False
     githubWorkflow: bool = False
     workflowFilename: str | None = None
+    changelog: bool = False
+    changelogFilename: str | None = None
+    extractChangelog: bool = False
+    changelogTarget: str | None = None
     force: bool = False
 
 
@@ -510,11 +514,20 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
     if options.githubWorkflow:
         msg = "Use createGithubReleaseWorkflow() to generate a GitHub Actions workflow rather than createRelease()."
         raise ReleaseError(msg)
+    if options.changelog or options.extractChangelog:
+        msg = "Use createStarterChangelog() or extractChangelog() rather than createRelease()."
+        raise ReleaseError(msg)
     if options.workflowFilename is not None:
         msg = "workflowFilename is only supported with 'github-workflow'."
         raise ReleaseError(msg)
+    if options.changelogFilename is not None:
+        msg = "changelogFilename is only supported with 'changelog'."
+        raise ReleaseError(msg)
+    if options.changelogTarget is not None:
+        msg = "changelogTarget is only supported with 'changelog --extract'."
+        raise ReleaseError(msg)
     if options.force:
-        msg = "--force is only supported with 'github-workflow'."
+        msg = "--force is only supported with 'github-workflow' or 'changelog'."
         raise ReleaseError(msg)
     if options.bump is None and options.version is None:
         msg = "Either a bump type (break/major, feature/minor, bugfix/patch) or an explicit version is required."
@@ -1084,6 +1097,9 @@ def resumeRelease(
         raise ReleaseError(msg)
     if opts.workflowFilename is not None:
         msg = "Cannot combine 'resume' with a workflow filename."
+        raise ReleaseError(msg)
+    if opts.changelogFilename is not None or opts.extractChangelog or opts.changelogTarget is not None:
+        msg = "Cannot combine 'resume' with changelog options."
         raise ReleaseError(msg)
     if opts.force:
         msg = "Cannot combine 'resume' with --force."

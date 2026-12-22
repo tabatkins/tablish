@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import t
+from .changelog import createStarterChangelog, extractChangelog
 from .config import ReleaseError
 from .info import MetadataItem, ReleaseMetadata, collectReleaseMetadata
 from .release import ReleaseOptions, createRelease, parseSemver, resumeRelease
@@ -321,6 +322,50 @@ def _buildArgParser() -> argparse.ArgumentParser:
         help="Overwrite an existing workflow file.",
     )
 
+    changelogParser = subparsers.add_parser(
+        "changelog",
+        parents=[commonParser],
+        help="Create a starter changelog or extract release notes from an existing changelog.",
+        description=(
+            "Create a starter Keep a Changelog file seeded from existing version tags and commit subjects "
+            + "(or a minimal template if no matching tags exist), or pass --extract to extract release notes."
+        ),
+    )
+    changelogParser.add_argument(
+        "filename",
+        nargs="?",
+        default=None,
+        help=(
+            "Optional relative output path for starter changelog (defaults to configured changelog-file or "
+            + "CHANGELOG.md), or output file path for --extract (prints to stdout if omitted)."
+        ),
+    )
+    changelogParser.add_argument(
+        "--extract",
+        dest="extract",
+        action="store_true",
+        help="Extract a version's release notes from the changelog (defaults to the latest version in the file).",
+    )
+    changelogParser.add_argument(
+        "--target",
+        dest="target",
+        default=None,
+        metavar="VERSION_OR_TAG",
+        help="Version (MAJOR.MINOR.PATCH) or tag matching tag-format to extract with --extract.",
+    )
+    changelogParser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Preview the generated starter changelog without writing any files.",
+    )
+    changelogParser.add_argument(
+        "--force",
+        dest="force",
+        action="store_true",
+        help="Overwrite an existing starter changelog file.",
+    )
+
     return parser
 
 
@@ -369,12 +414,33 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
             ),
             projectDir,
         )
-    assert args.command == "github-workflow"
-    workflowFilename: str | None = args.filename
+    if args.command == "github-workflow":
+        workflowFilename: str | None = args.filename
+        return (
+            ReleaseOptions(
+                githubWorkflow=True,
+                workflowFilename=workflowFilename,
+                dryRun=bool(args.dry_run),
+                force=bool(args.force),
+            ),
+            projectDir,
+        )
+    assert args.command == "changelog"
+    isExtract = bool(args.extract)
+    changelogTarget: str | None = args.target
+    if changelogTarget is not None and not isExtract:
+        parser.error("--target can only be used with --extract.")
+    if isExtract:
+        invalidExtractFlags = [flag for flag, isSet in (("--dry-run", args.dry_run), ("--force", args.force)) if isSet]
+        if invalidExtractFlags:
+            parser.error(f"cannot combine --extract with {', '.join(invalidExtractFlags)}.")
+    changelogFilename: str | None = args.filename
     return (
         ReleaseOptions(
-            githubWorkflow=True,
-            workflowFilename=workflowFilename,
+            changelog=True,
+            changelogFilename=changelogFilename,
+            extractChangelog=isExtract,
+            changelogTarget=changelogTarget,
             dryRun=bool(args.dry_run),
             force=bool(args.force),
         ),
@@ -395,6 +461,25 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             return 0
         if options.githubWorkflow:
             createGithubReleaseWorkflow(options, projectRoot=projectDir, onMessage=print)
+            return 0
+        if options.changelog:
+            if options.extractChangelog:
+                outputPath = Path(options.changelogFilename) if options.changelogFilename is not None else None
+                section = extractChangelog(
+                    projectRoot=projectDir,
+                    target=options.changelogTarget,
+                    outputPath=outputPath,
+                )
+                if outputPath is None:
+                    print(section.body)
+                return 0
+            createStarterChangelog(
+                projectRoot=projectDir,
+                filename=options.changelogFilename,
+                dryRun=options.dryRun,
+                force=options.force,
+                onMessage=print,
+            )
             return 0
         createRelease(options, projectRoot=projectDir, onMessage=print)
     except ReleaseError as exc:

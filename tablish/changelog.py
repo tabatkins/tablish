@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import re
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import t
-from .config import DEFAULT_CHANGELOG_FILE, ReleaseError
+from . import git, t, version as versionMod
+from .config import (
+    DEFAULT_CHANGELOG_FILE,
+    DEFAULT_COMMIT_MESSAGE,
+    DEFAULT_TAG_FORMAT,
+    TABLISH_KDL_FILENAME,
+    ReleaseError,
+    TablishConfig,
+    loadConfig,
+)
 
 _FENCE_RE: t.Final[re.Pattern[str]] = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _SECTION_BOUNDARY_RE: t.Final[re.Pattern[str]] = re.compile(r"^#{1,2}(?:$|[ \t])")
+_ANY_VERSION_HEADING_RE: t.Final[re.Pattern[str]] = re.compile(
+    r"^##[ \t]+(?:\[[vV]?(?P<bracketed>[0-9]+\.[0-9]+\.[0-9]+)\](?:\([^)]*\))?"
+    + r"|[vV]?(?P<plain>[0-9]+\.[0-9]+\.[0-9]+))(?:$|[ \t]|[:(\[,])",
+)
+_CHANGELOG_HEADER: t.Final[str] = textwrap.dedent(
+    """\
+    # Changelog
+
+    All notable changes to this project will be documented in this file.
+
+    The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+    and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+    """,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +44,26 @@ class ChangelogSection:
     version: str
     heading: str
     body: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChangelogReleaseEntry:
+    """A release version section collected from git history for starter changelog generation."""
+
+    version: str
+    date: str
+    entries: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangelogResult:
+    """Summary of a generated (or dry-run) starter changelog file."""
+
+    path: Path
+    content: str
+    tagCount: int
+    dryRun: bool
+    overwritten: bool
 
 
 def _emit(onMessage: t.MessageCallback | None, message: str) -> None:
@@ -128,6 +171,106 @@ def extractChangelogSection(
     )
 
 
+def extractLatestChangelogSection(
+    content: str,
+    *,
+    path: Path = Path(DEFAULT_CHANGELOG_FILE),
+) -> ChangelogSection | None:
+    """Extract the first H2 semver version section in content (skipping Unreleased and code fences)."""
+
+    def _matchAnyVersion(line: str) -> str | None:
+        match = _ANY_VERSION_HEADING_RE.match(line)
+        if match is None:
+            return None
+        return match.group("bracketed") or match.group("plain")
+
+    return _extractSectionMatching(content, _matchAnyVersion, path=path)
+
+
+def _resolveExtractVersion(rawTarget: str, tagFormat: str) -> str:
+    """Resolve an explicit --target argument (tag matching tagFormat, or MAJOR.MINOR.PATCH) to a semver string."""
+    cleaned = rawTarget.strip()
+    if not cleaned:
+        msg = "Target version or tag must be a non-empty string."
+        raise ReleaseError(msg)
+
+    tagRegex = re.compile(versionMod.tagFormatToRegex(tagFormat))
+    tagMatch = tagRegex.fullmatch(cleaned)
+    if tagMatch is not None:
+        extracted = tagMatch.groupdict().get("version")
+        if extracted:
+            return extracted
+
+    try:
+        major, minor, patch = versionMod.parseSemver(cleaned)
+    except ReleaseError:
+        msg = f"Invalid version or tag {rawTarget!r}: " + f"expected MAJOR.MINOR.PATCH or a tag matching {tagFormat!r}."
+        raise ReleaseError(msg) from None
+    return f"{major}.{minor}.{patch}"
+
+
+def extractChangelog(
+    *,
+    projectRoot: Path | None = None,
+    config: TablishConfig | None = None,
+    target: str | None = None,
+    outputPath: Path | None = None,
+) -> ChangelogSection:
+    """Extract a non-empty version section from the project's changelog (defaulting to latest version)."""
+    root = (projectRoot or Path.cwd()).resolve()
+    if config is not None:
+        resolvedConfig = config
+    elif (root / "pyproject.toml").is_file() or (root / TABLISH_KDL_FILENAME).is_file():
+        resolvedConfig = loadConfig(root)
+    else:
+        resolvedConfig = TablishConfig(hasPyproject=False)
+
+    if not resolvedConfig.changelogEnabled:
+        msg = "Changelog is disabled in your tablish config (`changelog-file = false`)."
+        raise ReleaseError(msg)
+
+    resolvedRelPath = findChangelogFile(root, resolvedConfig.changelogFile)
+    if resolvedRelPath is None:
+        if resolvedConfig.changelogFile is not None:
+            msg = f"Configured changelog-file '{resolvedConfig.changelogFile.as_posix()}' was not found in {root}."
+        else:
+            msg = f"No {DEFAULT_CHANGELOG_FILE} found in {root}."
+        raise ReleaseError(msg)
+
+    fullPath = root / resolvedRelPath
+    relDisplay = resolvedRelPath.as_posix()
+    try:
+        content = fullPath.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Error reading {relDisplay}: {exc}"
+        raise ReleaseError(msg) from exc
+
+    if target is not None:
+        version = _resolveExtractVersion(target, resolvedConfig.tagFormat)
+        section = extractChangelogSection(content, version, path=resolvedRelPath)
+        if section is None:
+            msg = f"No section for version {version} found in {relDisplay}."
+            raise ReleaseError(msg)
+    else:
+        section = extractLatestChangelogSection(content, path=resolvedRelPath)
+        if section is None:
+            msg = f"No version section found in {relDisplay}."
+            raise ReleaseError(msg)
+
+    if not section.body:
+        msg = f"Section '{section.heading}' in {relDisplay} is empty."
+        raise ReleaseError(msg)
+
+    if outputPath is not None:
+        if outputPath.is_dir():
+            msg = f"Cannot write extracted changelog notes: {outputPath} is a directory."
+            raise ReleaseError(msg)
+        outputPath.parent.mkdir(parents=True, exist_ok=True)
+        outputPath.write_text(section.body + "\n", encoding="utf-8")
+
+    return section
+
+
 def verifyChangelogEntry(
     projectRoot: Path,
     version: str,
@@ -200,3 +343,181 @@ def verifyChangelogEntry(
         raise ReleaseError(msg)
 
     return section
+
+
+def resolveChangelogOutputPath(filename: str) -> Path:
+    """Validate a user-supplied changelog path as a relative path within the project root."""
+    cleaned = filename.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned or "\\" in cleaned:
+        msg = f"Changelog path must be a non-empty relative path within the project root (got {filename!r})."
+        raise ReleaseError(msg)
+    path = Path(cleaned)
+    if path.is_absolute() or ".." in path.parts or path == Path("."):
+        msg = f"Changelog path must be a relative path within the project root (got {filename!r})."
+        raise ReleaseError(msg)
+    return path
+
+
+def collectGitChangelogEntries(
+    projectRoot: Path,
+    *,
+    tagFormat: str = DEFAULT_TAG_FORMAT,
+    commitMessage: str = DEFAULT_COMMIT_MESSAGE,
+) -> tuple[tuple[ChangelogReleaseEntry, ...], tuple[str, ...]]:
+    """Collect version sections and unreleased commit subjects from git tags and history."""
+    tagRegex = re.compile(versionMod.tagFormatToRegex(tagFormat))
+    matchedTags: list[tuple[t.Semver, str, str, str]] = []
+    for tagName, tagDate in git.listGitTags(projectRoot):
+        match = tagRegex.fullmatch(tagName)
+        if match is None:
+            continue
+        versionStr = match.groupdict().get("version")
+        if not versionStr:
+            continue
+        matchedTags.append((versionMod.parseSemver(versionStr), versionStr, tagName, tagDate))
+
+    matchedTags.sort(key=lambda item: item[0], reverse=True)
+    if not matchedTags:
+        return ((), ())
+
+    releases: list[ChangelogReleaseEntry] = []
+    for idx, (_, versionStr, tagName, tagDate) in enumerate(matchedTags):
+        revRange = f"{matchedTags[idx + 1][2]}..{tagName}" if idx + 1 < len(matchedTags) else tagName
+        subjects = git.listCommitSubjects(projectRoot, revRange, includeMerges=False)
+        if not subjects:
+            subjects = git.listCommitSubjects(projectRoot, revRange, includeMerges=True)
+        bumpSubject = commitMessage.format(version=versionStr)
+        nonBump = [subj for subj in subjects if subj != bumpSubject]
+        entries = tuple(nonBump if nonBump else subjects) if subjects else (f"Release {versionStr}.",)
+        releases.append(ChangelogReleaseEntry(version=versionStr, date=tagDate, entries=entries))
+
+    latestTag = matchedTags[0][2]
+    unreleased = git.listCommitSubjects(projectRoot, f"{latestTag}..HEAD", includeMerges=False)
+    if not unreleased:
+        unreleased = git.listCommitSubjects(projectRoot, f"{latestTag}..HEAD", includeMerges=True)
+    return (tuple(releases), tuple(unreleased))
+
+
+def renderStarterChangelog(
+    releases: t.Sequence[ChangelogReleaseEntry] = (),
+    unreleasedEntries: t.Sequence[str] = (),
+) -> str:
+    """Render a Keep a Changelog Markdown document from collected releases or a minimal template."""
+    blocks: list[str] = [_CHANGELOG_HEADER.rstrip("\n")]
+    if not releases:
+        blocks.append("## [Unreleased]\n\n### Added\n\n- Initial release.")
+        return "\n\n".join(blocks) + "\n"
+
+    if unreleasedEntries:
+        unreleasedBullets = "\n".join(f"- {entry}" for entry in unreleasedEntries)
+        blocks.append(f"## [Unreleased]\n\n{unreleasedBullets}")
+    else:
+        blocks.append("## [Unreleased]")
+
+    for entry in releases:
+        heading = f"## [{entry.version}] - {entry.date}" if entry.date else f"## [{entry.version}]"
+        bullets = "\n".join(f"- {item}" for item in entry.entries)
+        blocks.append(f"{heading}\n\n{bullets}")
+
+    return "\n\n".join(blocks) + "\n"
+
+
+def createStarterChangelog(
+    *,
+    projectRoot: Path | None = None,
+    config: TablishConfig | None = None,
+    changelogPath: Path | None = None,
+    filename: str | None = None,
+    dryRun: bool = False,
+    force: bool = False,
+    onMessage: t.MessageCallback | None = None,
+) -> ChangelogResult:
+    """Create (or preview with --dry-run) a starter changelog seeded from git tags and commits."""
+    if changelogPath is not None and filename is not None:
+        msg = "Cannot specify both changelogPath and filename."
+        raise ReleaseError(msg)
+
+    root = (projectRoot or Path.cwd()).resolve()
+    resolvedConfig = config if config is not None else loadConfig(root)
+    git.ensureInProjectRoot(root, resolvedConfig.projectName)
+
+    if changelogPath is not None:
+        relPath = resolveChangelogOutputPath(changelogPath.as_posix())
+    elif filename is not None:
+        relPath = resolveChangelogOutputPath(filename)
+    elif resolvedConfig.changelogFile is not None:
+        relPath = resolvedConfig.changelogFile
+    else:
+        relPath = findChangelogFile(root) or Path(DEFAULT_CHANGELOG_FILE)
+
+    relDisplay = relPath.as_posix()
+    targetPath = root / relPath
+    if targetPath.is_dir():
+        msg = f"Cannot write changelog file: {relDisplay} is a directory."
+        raise ReleaseError(msg)
+
+    if not resolvedConfig.changelogEnabled:
+        _emit(
+            onMessage,
+            "Warning: `changelog-file` is currently disabled in your tablish config; "
+            + "`tablish release` and `tablish github-workflow` will ignore this changelog unless you re-enable it.",
+        )
+
+    releases, unreleased = collectGitChangelogEntries(
+        root,
+        tagFormat=resolvedConfig.tagFormat,
+        commitMessage=resolvedConfig.commitMessage,
+    )
+    content = renderStarterChangelog(releases, unreleased)
+    tagCount = len(releases)
+    alreadyExists = targetPath.exists() or targetPath.is_symlink()
+
+    needsConfigNote = resolvedConfig.changelogEnabled and (
+        (resolvedConfig.changelogFile is None and relDisplay.lower() != DEFAULT_CHANGELOG_FILE.lower())
+        or (resolvedConfig.changelogFile is not None and resolvedConfig.changelogFile != relPath)
+    )
+    seedSummary = (
+        f"seeded from {tagCount} {'version tag' if tagCount == 1 else 'version tags'}"
+        if tagCount > 0
+        else "starter template; no matching version tags found"
+    )
+
+    if dryRun:
+        if alreadyExists and not force:
+            _emit(onMessage, f"Warning: {relDisplay} already exists (pass --force to overwrite).")
+        actionVerb = "overwrite" if alreadyExists else "create"
+        _emit(onMessage, f"Dry run: would {actionVerb} {relDisplay} ({seedSummary}):\n")
+        _emit(onMessage, content.rstrip("\n"))
+        if needsConfigNote:
+            _emit(
+                onMessage,
+                f'\nNote: Set `changelog-file = "{relDisplay}"` in pyproject.toml '
+                + f'(or `changelog-file "{relDisplay}"` in tablish.kdl) '
+                + "so `tablish release` and `tablish github-workflow` use this file.",
+            )
+        return ChangelogResult(
+            path=relPath,
+            content=content,
+            tagCount=tagCount,
+            dryRun=True,
+            overwritten=alreadyExists,
+        )
+
+    overwritten = git.writeProjectFile(targetPath, relDisplay, content, force=force)
+    verb = "Updated" if overwritten else "Created"
+    _emit(onMessage, f"{verb} {relDisplay} ({seedSummary}).")
+    if needsConfigNote:
+        _emit(
+            onMessage,
+            f'Note: Set `changelog-file = "{relDisplay}"` in pyproject.toml '
+            + f'(or `changelog-file "{relDisplay}"` in tablish.kdl) '
+            + "so `tablish release` and `tablish github-workflow` use this file.",
+        )
+    _emit(onMessage, "Review, edit, and commit it to track release notes.")
+    return ChangelogResult(
+        path=relPath,
+        content=content,
+        tagCount=tagCount,
+        dryRun=False,
+        overwritten=overwritten,
+    )

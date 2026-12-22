@@ -119,6 +119,39 @@ def gitCommitHash(projectRoot: Path, rev: str) -> str | None:
     return sha if sha else None
 
 
+def listGitTags(projectRoot: Path) -> list[tuple[str, str]]:
+    """Return (tagName, isoDate) pairs for all local git tags in projectRoot."""
+    try:
+        result = _runGit(projectRoot, "tag", "-l", "--format=%(refname:short)\t%(creatordate:short)")
+    except OSError:
+        return []
+    if result.returncode != 0:
+        return []
+    tags: list[tuple[str, str]] = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        name, _, date = line.partition("\t")
+        if name.strip():
+            tags.append((name.strip(), date.strip()))
+    return tags
+
+
+def listCommitSubjects(projectRoot: Path, revRange: str, *, includeMerges: bool = False) -> list[str]:
+    """Return commit subject lines for revRange (newest first), or an empty list if unavailable."""
+    args: list[str] = ["log", "--format=%s"]
+    if not includeMerges:
+        args.append("--no-merges")
+    args.extend([revRange, "--"])
+    try:
+        result = _runGit(projectRoot, *args)
+    except OSError:
+        return []
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
 def getGitPath(projectRoot: Path, filename: str) -> Path | None:
     """Return the path to filename inside the repository's git directory, or None."""
     try:
@@ -181,3 +214,16 @@ def ensureSecretsGitIgnored(projectRoot: Path, secretsPath: Path) -> None:
             + f"Add '{relDisplay}' to .gitignore (or move secrets-file outside the repository) and try again."
         )
         raise ReleaseError(msg)
+
+
+def writeProjectFile(targetPath: Path, relDisplay: str, content: str, *, force: bool) -> bool:
+    """Write UTF-8 content to targetPath (unlinking symlinks), returning True if overwritten."""
+    alreadyExists = targetPath.exists() or targetPath.is_symlink()
+    if alreadyExists and not force:
+        msg = f"{relDisplay} already exists. Pass --force to overwrite it."
+        raise ReleaseError(msg)
+    targetPath.parent.mkdir(parents=True, exist_ok=True)
+    if targetPath.is_symlink():
+        targetPath.unlink()
+    targetPath.write_text(content, encoding="utf-8")
+    return alreadyExists

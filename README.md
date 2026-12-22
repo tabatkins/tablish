@@ -45,6 +45,8 @@ tablish release bugfix --verbose-pypi   # show verbose output and error details 
 tablish info                            # display resolved publish metadata (explicit vs defaulted)
 tablish resume                          # finish remaining upload and/or git steps after a failure
 tablish github-workflow [FILE]          # create .github/workflows/release.yml (or FILE) for GitHub Releases
+tablish changelog [FILE]                # create a starter CHANGELOG.md seeded from git history
+tablish changelog --extract [FILE]      # extract latest version's changelog notes (to FILE or stdout)
 ```
 
 ### `tablish info`
@@ -58,6 +60,12 @@ Continues an interrupted release after an irreversible PyPI upload has already s
 ### `tablish github-workflow [FILENAME]`
 
 Creates `.github/workflows/release.yml` (or `.github/workflows/<FILENAME>` if an optional filename is provided, appending `.yml` if omitted) to automatically publish a GitHub Release whenever a matching version tag is pushed (using GitHub Actions' built-in `GITHUB_TOKEN` and `gh release create --verify-tag --generate-notes`, with no extra tokens or third-party actions to maintain). The workflow's `on.push.tags` filter pattern is derived directly from your configured `tag-format` with `{version}` expanded to `[0-9]+.[0-9]+.[0-9]+` (so the default `v{version}` produces `'v[0-9]+.[0-9]+.[0-9]+'`, matching semver tags strictly instead of any `v*` tag). Supports `--dry-run` to preview the generated YAML and `--force` to overwrite an existing workflow file.
+
+### `tablish changelog [FILENAME]`
+
+Creates a starter Keep a Changelog file (defaulting to your configured `changelog-file` or `CHANGELOG.md`, or a custom relative path if `[FILENAME]` is provided). If the repository already has git tags matching `tag-format`, it seeds `## [Unreleased]` and dated `## [X.Y.Z] - YYYY-MM-DD` sections with commit subjects between tags (filtering out tablish's version-bump commits); otherwise it generates a minimal Keep a Changelog template. Supports `--dry-run` to preview without writing and `--force` to overwrite an existing changelog.
+
+Pass `--extract [FILENAME]` to extract a version's release notes from the existing changelog instead—writing to `[FILENAME]` if provided or printing to stdout otherwise. By default `--extract` extracts the latest version section in the changelog (after `## [Unreleased]`, even if it is ahead of your current `semver-file`); pass `--target VERSION_OR_TAG` to extract a specific semver version or tag matching `tag-format`.
 
 ## PyPI Credentials
 

@@ -6,6 +6,7 @@ import contextlib
 import importlib.metadata
 import json
 import re
+import string
 import tomllib
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from . import git, t
 from .config import ReleaseError
 
 _PYPROJECT_NAME: t.Final[str] = "pyproject.toml"
+_SEMVER_REGEX_PATTERN: t.Final[str] = r"[0-9]+\.[0-9]+\.[0-9]+"
 _ROOT_LOCK_SOURCES: t.Final[tuple[dict[str, str], ...]] = (
     {"editable": "."},
     {"virtual": "."},
@@ -56,6 +58,54 @@ def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
         return f"{major}.{minor}.{patch + 1}"
     msg = f"Unknown bump type: {bumpType}"
     raise ReleaseError(msg)
+
+
+def parseTagFormat(tagFormat: str) -> list[tuple[str, str | None]]:
+    """Validate a tablish tag-format template and return (literalText, fieldName) segments."""
+    if not tagFormat or not tagFormat.strip():
+        msg = "tag-format must be a non-empty string."
+        raise ReleaseError(msg)
+    if "\n" in tagFormat or "\r" in tagFormat:
+        msg = f"Cannot use multiline tag-format {tagFormat!r}."
+        raise ReleaseError(msg)
+
+    try:
+        parsed = list(string.Formatter().parse(tagFormat))
+    except ValueError as exc:
+        msg = f"Invalid tag-format template ({tagFormat!r}): {exc}"
+        raise ReleaseError(msg) from exc
+
+    segments: list[tuple[str, str | None]] = []
+    for literalText, fieldName, formatSpec, conversion in parsed:
+        if fieldName is not None:
+            if fieldName != "version":
+                msg = (
+                    f"Unsupported placeholder '{{{fieldName}}}' in tag-format ({tagFormat!r}); expected '{{version}}'."
+                )
+                raise ReleaseError(msg)
+            if formatSpec or conversion not in (None, "s"):
+                msg = f"Unsupported format specifier in tag-format ({tagFormat!r}); use plain '{{version}}'."
+                raise ReleaseError(msg)
+        segments.append((literalText, fieldName))
+    return segments
+
+
+def tagFormatToRegex(tagFormat: str) -> str:
+    """Convert a tablish tag-format template into a full-match regex capturing (?P<version>...)."""
+    segments = parseTagFormat(tagFormat)
+    parts: list[str] = ["^"]
+    seenVersion = False
+    for literalText, fieldName in segments:
+        if literalText:
+            parts.append(re.escape(literalText))
+        if fieldName == "version":
+            if seenVersion:
+                parts.append("(?P=version)")
+            else:
+                parts.append(f"(?P<version>{_SEMVER_REGEX_PATTERN})")
+                seenVersion = True
+    parts.append("$")
+    return "".join(parts)
 
 
 def isPyprojectVersionFile(semverFile: Path) -> bool:

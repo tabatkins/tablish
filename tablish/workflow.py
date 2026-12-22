@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import string
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import git, t
+from . import git, t, version as versionMod
 from .config import DEFAULT_TAG_FORMAT, ReleaseError, TablishConfig, loadConfig
 from .release import ReleaseOptions
 
@@ -101,32 +100,13 @@ def findGithubWorkflows(projectRoot: Path) -> tuple[Path, ...]:
 
 def tagFormatToGithubPattern(tagFormat: str) -> str:
     """Convert a tablish tag-format template into a GitHub Actions push-tag filter pattern."""
-    if not tagFormat or not tagFormat.strip():
-        msg = "tag-format must be a non-empty string."
-        raise ReleaseError(msg)
-    if "\n" in tagFormat or "\r" in tagFormat:
-        msg = f"Cannot convert multiline tag-format {tagFormat!r} into a GitHub Actions tag filter pattern."
-        raise ReleaseError(msg)
-
-    try:
-        parsed = list(string.Formatter().parse(tagFormat))
-    except ValueError as exc:
-        msg = f"Invalid tag-format template ({tagFormat!r}): {exc}"
-        raise ReleaseError(msg) from exc
-
+    segments = versionMod.parseTagFormat(tagFormat)
     parts: list[str] = []
-    for literalText, fieldName, formatSpec, conversion in parsed:
+    for literalText, fieldName in segments:
         if literalText:
             parts.append(_escapeGithubFilterLiteral(literalText))
-        if fieldName is None:
-            continue
-        if fieldName != "version":
-            msg = f"Unsupported placeholder '{{{fieldName}}}' in tag-format ({tagFormat!r}); expected '{{version}}'."
-            raise ReleaseError(msg)
-        if formatSpec or conversion not in (None, "s"):
-            msg = f"Unsupported format specifier in tag-format ({tagFormat!r}); use plain '{{version}}'."
-            raise ReleaseError(msg)
-        parts.append(_SEMVER_FILTER_PATTERN)
+        if fieldName == "version":
+            parts.append(_SEMVER_FILTER_PATTERN)
 
     pattern = "".join(parts)
     if pattern.startswith("!"):
@@ -181,6 +161,14 @@ def createGithubReleaseWorkflow(
             "Cannot combine 'github-workflow' with --test, --skip-lint, --skip-changelog, --no-tag, or --verbose-pypi."
         )
         raise ReleaseError(msg)
+    if (
+        opts.changelog
+        or opts.changelogFilename is not None
+        or opts.extractChangelog
+        or opts.changelogTarget is not None
+    ):
+        msg = "Cannot combine 'github-workflow' with changelog options."
+        raise ReleaseError(msg)
 
     if workflowPath is not None and opts.workflowFilename is not None:
         msg = "Cannot specify both workflowPath and options.workflowFilename."
@@ -227,16 +215,8 @@ def createGithubReleaseWorkflow(
             overwritten=alreadyExists,
         )
 
-    if alreadyExists and not opts.force:
-        msg = f"{relDisplay} already exists. Pass --force to overwrite it."
-        raise ReleaseError(msg)
-
-    targetPath.parent.mkdir(parents=True, exist_ok=True)
-    if targetPath.is_symlink():
-        targetPath.unlink()
-    targetPath.write_text(content, encoding="utf-8")
-
-    verb = "Updated" if alreadyExists else "Created"
+    overwritten = git.writeProjectFile(targetPath, relDisplay, content, force=opts.force)
+    verb = "Updated" if overwritten else "Created"
     _emit(onMessage, f"{verb} {relDisplay} (triggers on tags matching {tagPattern!r}).")
     _emit(onMessage, "Review and commit it to enable automatic GitHub Releases when you push version tags.")
     return WorkflowResult(
@@ -244,5 +224,5 @@ def createGithubReleaseWorkflow(
         tagPattern=tagPattern,
         content=content,
         dryRun=False,
-        overwritten=alreadyExists,
+        overwritten=overwritten,
     )

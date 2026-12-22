@@ -287,6 +287,36 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(githubWorkflow=True, workflowFilename="gh-release"),
         Path("sub"),
     )
+    assert parseArgs(["changelog"]) == (ReleaseOptions(changelog=True), None)
+    assert parseArgs(["changelog", "CHANGES.md"]) == (
+        ReleaseOptions(changelog=True, changelogFilename="CHANGES.md"),
+        None,
+    )
+    assert parseArgs(["changelog", "--dry-run", "--force", "docs/CHANGELOG.md", "-C", "sub"]) == (
+        ReleaseOptions(dryRun=True, changelog=True, changelogFilename="docs/CHANGELOG.md", force=True),
+        Path("sub"),
+    )
+    assert parseArgs(["-C", "sub", "changelog", "HISTORY.md"]) == (
+        ReleaseOptions(changelog=True, changelogFilename="HISTORY.md"),
+        Path("sub"),
+    )
+    assert parseArgs(["changelog", "--extract"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True),
+        None,
+    )
+    assert parseArgs(["changelog", "--extract", "/out/notes.md"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogFilename="/out/notes.md"),
+        None,
+    )
+    assert parseArgs(["changelog", "--extract", "--target", "v1.2.3", "notes.md", "-C", "sub"]) == (
+        ReleaseOptions(
+            changelog=True,
+            extractChangelog=True,
+            changelogTarget="v1.2.3",
+            changelogFilename="notes.md",
+        ),
+        Path("sub"),
+    )
 
     for badArgv in (
         [],
@@ -299,6 +329,7 @@ def test_parse_args_modes() -> None:
         ["release", "info"],
         ["release", "resume"],
         ["release", "github-workflow"],
+        ["release", "changelog"],
         ["release", "--set-version", "2.0.5"],
         ["release", "bugfix", "--force"],
         ["--dry-run", "release", "bugfix"],
@@ -316,6 +347,16 @@ def test_parse_args_modes() -> None:
         ["github-workflow", "--skip-changelog"],
         ["github-workflow", "--no-tag"],
         ["github-workflow", "--verbose-pypi"],
+        ["changelog", "a.md", "b.md"],
+        ["changelog", "--target", "1.2.3"],
+        ["changelog", "--extract", "--dry-run"],
+        ["changelog", "--extract", "--force"],
+        ["changelog", "--extract", "a.md", "b.md"],
+        ["changelog", "--test"],
+        ["changelog", "--skip-lint"],
+        ["changelog", "--skip-changelog"],
+        ["changelog", "--no-tag"],
+        ["changelog", "--verbose-pypi"],
         ["invalid"],
     ):
         with pytest.raises(SystemExit):

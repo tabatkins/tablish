@@ -13,14 +13,24 @@ import pytest
 
 from tablish import (
     DEFAULT_CHANGELOG_FILE,
+    ChangelogReleaseEntry,
+    ChangelogResult,
     ChangelogSection,
     ReleaseError,
     ReleaseOptions,
     collectReleaseMetadata,
+    createGithubReleaseWorkflow,
     createRelease,
+    createStarterChangelog,
+    extractChangelog,
     extractChangelogSection,
+    extractLatestChangelogSection,
     findChangelogFile,
+    main,
     release as releaseMod,
+    renderStarterChangelog,
+    resolveChangelogOutputPath,
+    resumeRelease,
     verifyChangelogEntry,
 )
 
@@ -373,3 +383,390 @@ def test_info_reports_changelog_status_variants(tmp_path: Path) -> None:
     }
     assert byKeyDisabled["changelog-file"].value == "disabled"
     assert byKeyDisabled["changelog-file"].source == "explicit"
+
+
+@pytest.mark.parametrize(
+    ("rawPath", "expectedPath"),
+    [
+        ("CHANGELOG.md", Path("CHANGELOG.md")),
+        ("docs/CHANGES.md", Path("docs/CHANGES.md")),
+        ("  HISTORY.md  ", Path("HISTORY.md")),
+    ],
+)
+def test_resolve_changelog_output_path(rawPath: str, expectedPath: Path) -> None:
+    """Resolve valid relative changelog paths within the project root."""
+    assert resolveChangelogOutputPath(rawPath) == expectedPath
+
+
+@pytest.mark.parametrize(
+    "badPath",
+    [
+        "",
+        "   ",
+        ".",
+        "..",
+        "../CHANGELOG.md",
+        "docs/../../CHANGELOG.md",
+        "/abs/CHANGELOG.md",
+        r"docs\CHANGES.md",
+        "CHANGELOG\n.md",
+    ],
+)
+def test_resolve_changelog_output_path_rejects_invalid(badPath: str) -> None:
+    """Reject empty, absolute, backslash, multiline, and parent-traversal changelog paths."""
+    with pytest.raises(ReleaseError):
+        resolveChangelogOutputPath(badPath)
+
+
+def test_render_starter_changelog_minimal_and_seeded() -> None:
+    """Render valid Keep a Changelog Markdown for both minimal and git-seeded modes."""
+    minimal = renderStarterChangelog()
+    assert not any(line.endswith(" ") for line in minimal.splitlines())
+    assert minimal.startswith("# Changelog\n")
+    assert "## [Unreleased]\n\n### Added\n\n- Initial release.\n" in minimal
+
+    seeded = renderStarterChangelog(
+        releases=(
+            ChangelogReleaseEntry(version="1.1.0", date="2026-12-22", entries=("Add feature B", "Fix bug C")),
+            ChangelogReleaseEntry(version="1.0.0", date="", entries=("Initial commit",)),
+        ),
+        unreleasedEntries=("Work in progress",),
+    )
+    assert not any(line.endswith(" ") for line in seeded.splitlines())
+    assert "## [Unreleased]\n\n- Work in progress\n" in seeded
+    section110 = extractChangelogSection(seeded, "1.1.0")
+    assert section110 is not None
+    assert section110.heading == "## [1.1.0] - 2026-12-22"
+    assert section110.body == "- Add feature B\n- Fix bug C"
+    section100 = extractChangelogSection(seeded, "1.0.0")
+    assert section100 is not None
+    assert section100.heading == "## [1.0.0]"
+    assert section100.body == "- Initial commit"
+
+
+def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Support dry-run, creation, overwrite protection, symlink safety, option guards, and CLI exit codes."""
+    repo, _ = _createRepoWithChangelog(tmp_path, name="minch")
+    changelogPath = repo / "CHANGELOG.md"
+
+    # Dry-run previews without creating CHANGELOG.md.
+    dryMessages: list[str] = []
+    dryResult = createStarterChangelog(projectRoot=repo, dryRun=True, onMessage=dryMessages.append)
+    assert dryResult == ChangelogResult(
+        path=Path("CHANGELOG.md"),
+        content=renderStarterChangelog(),
+        tagCount=0,
+        dryRun=True,
+        overwritten=False,
+    )
+    assert not changelogPath.exists()
+    assert any("would create CHANGELOG.md" in msg and "no matching version tags" in msg for msg in dryMessages)
+
+    # Real run succeeds even with uncommitted local edits.
+    (repo / "wip.txt").write_text("wip", encoding="utf-8")
+    createMessages: list[str] = []
+    result = createStarterChangelog(projectRoot=repo, onMessage=createMessages.append)
+    assert result.dryRun is False
+    assert result.overwritten is False
+    assert result.tagCount == 0
+    assert changelogPath.read_text(encoding="utf-8") == renderStarterChangelog()
+    assert any("Created CHANGELOG.md" in msg for msg in createMessages)
+
+    # Existing changelog is protected unless --force is passed.
+    changelogPath.write_text("# Custom\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="already exists"):
+        createStarterChangelog(projectRoot=repo)
+    assert changelogPath.read_text(encoding="utf-8") == "# Custom\n"
+
+    # Dry-run on existing file warns without touching it.
+    warnMessages: list[str] = []
+    dryExisting = createStarterChangelog(projectRoot=repo, dryRun=True, onMessage=warnMessages.append)
+    assert dryExisting.overwritten is True
+    assert any("pass --force to overwrite" in msg for msg in warnMessages)
+    assert changelogPath.read_text(encoding="utf-8") == "# Custom\n"
+
+    # --force overwrites cleanly.
+    forced = createStarterChangelog(projectRoot=repo, force=True)
+    assert forced.overwritten is True
+    assert changelogPath.read_text(encoding="utf-8") == renderStarterChangelog()
+    changelogPath.unlink()
+
+    # Case-insensitive existing changelog.md is detected and protected instead of creating a duplicate.
+    lowerChangelog = repo / "changelog.md"
+    lowerChangelog.write_text("# Existing lowercase\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match=r"changelog\.md already exists"):
+        createStarterChangelog(projectRoot=repo)
+    lowerChangelog.unlink()
+
+    # Directory target and broken symlink handling.
+    changelogPath.mkdir()
+    with pytest.raises(ReleaseError, match="is a directory"):
+        createStarterChangelog(projectRoot=repo, force=True)
+    changelogPath.rmdir()
+
+    outsideTarget = tmp_path / "outside_changelog.md"
+    changelogPath.symlink_to(outsideTarget)
+    with pytest.raises(ReleaseError, match="already exists"):
+        createStarterChangelog(projectRoot=repo)
+    createStarterChangelog(projectRoot=repo, force=True)
+    assert not changelogPath.is_symlink()
+    assert not outsideTarget.exists()
+    changelogPath.unlink()
+
+    # Non-repo and conflicting arguments / option guards.
+    notRepo = tmp_path / "notrepo"
+    notRepo.mkdir()
+    (notRepo / "pyproject.toml").write_text('[project]\nname = "notrepo"\n', encoding="utf-8")
+    with pytest.raises(ReleaseError, match="project root folder"):
+        createStarterChangelog(projectRoot=notRepo)
+    with pytest.raises(ReleaseError, match="Cannot specify both"):
+        createStarterChangelog(projectRoot=repo, changelogPath=Path("A.md"), filename="B.md")
+    with pytest.raises(ReleaseError, match="createStarterChangelog"):
+        createRelease(ReleaseOptions(changelog=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogFilename"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogFilename="A.md"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
+        resumeRelease(ReleaseOptions(resume=True, changelogFilename="A.md"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
+        createGithubReleaseWorkflow(ReleaseOptions(githubWorkflow=True, changelog=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="extractChangelog"):
+        createRelease(ReleaseOptions(extractChangelog=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogTarget"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogTarget="1.2.3"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
+        resumeRelease(ReleaseOptions(resume=True, extractChangelog=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
+        createGithubReleaseWorkflow(
+            ReleaseOptions(githubWorkflow=True, changelogTarget="v1.2.3"),
+            projectRoot=repo,
+        )
+
+    # CLI exit codes: dry-run, create, conflict, --force, -C before subcommand, invalid filename.
+    assert main(["changelog", "--dry-run", "-C", str(repo)]) == 0
+    assert "Dry run: would create CHANGELOG.md" in capsys.readouterr().out
+    assert not changelogPath.exists()
+
+    assert main(["-C", str(repo), "changelog"]) == 0
+    assert "Created CHANGELOG.md" in capsys.readouterr().out
+    assert changelogPath.is_file()
+
+    assert main(["changelog", "-C", str(repo)]) == 1
+    assert "already exists" in capsys.readouterr().err
+
+    assert main(["changelog", "--force", "-C", str(repo)]) == 0
+    assert "Updated CHANGELOG.md" in capsys.readouterr().out
+
+    assert main(["changelog", "../bad.md", "-C", str(repo)]) == 1
+    assert "relative path" in capsys.readouterr().err
+
+
+def test_create_starter_changelog_seeded_from_git_tags_and_config(tmp_path: Path) -> None:
+    """Seed version sections and Unreleased from git tags, filtering bump commits and respecting config."""
+    repo, _ = _createRepoWithChangelog(tmp_path, name="seeded")
+
+    # Tag initial commit as v1.0.0 (lightweight tag).
+    _runGit(repo, "tag", "v1.0.0")
+
+    # Non-matching tag should be ignored.
+    _runGit(repo, "tag", "notes-snapshot")
+
+    # Add feature commits + tablish bump commit and annotate v1.1.0.
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _runGit(repo, "add", "a.txt")
+    _runGit(repo, "commit", "-m", "Add alpha feature")
+
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _runGit(repo, "add", "b.txt")
+    _runGit(repo, "commit", "-m", "Fix beta bug")
+
+    (repo / "semver.txt").write_text("1.1.0", encoding="utf-8")
+    _runGit(repo, "add", "semver.txt")
+    _runGit(repo, "commit", "-m", "Bump semver to 1.1.0")
+    _runGit(repo, "tag", "-a", "v1.1.0", "-m", "Release 1.1.0")
+
+    # Second tag on the exact same commit tests empty-range fallback ("- Release 1.1.1.").
+    _runGit(repo, "tag", "-a", "v1.1.1", "-m", "Release 1.1.1")
+
+    # Unreleased commit after latest tag.
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    _runGit(repo, "add", "c.txt")
+    _runGit(repo, "commit", "-m", "Start upcoming gamma work")
+
+    messages: list[str] = []
+    result = createStarterChangelog(projectRoot=repo, onMessage=messages.append)
+    assert result.tagCount == 3
+    assert result.path == Path("CHANGELOG.md")
+    assert any("seeded from 3 version tags" in msg for msg in messages)
+    assert not any("Set `changelog-file" in msg for msg in messages)
+
+    content = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [Unreleased]\n\n- Start upcoming gamma work\n" in content
+    assert "Bump semver to 1.1.0" not in content
+    assert "notes-snapshot" not in content
+
+    # Verify ordering (1.1.1 > 1.1.0 > 1.0.0) and that every generated section passes verifyChangelogEntry().
+    assert content.index("## [1.1.1]") < content.index("## [1.1.0]") < content.index("## [1.0.0]")
+    sec111 = verifyChangelogEntry(repo, "1.1.1")
+    sec110 = verifyChangelogEntry(repo, "1.1.0")
+    sec100 = verifyChangelogEntry(repo, "1.0.0")
+    assert sec111 is not None and sec111.body == "- Release 1.1.1."
+    assert sec110 is not None and sec110.body == "- Fix beta bug\n- Add alpha feature"
+    assert sec100 is not None and sec100.body == "- Initial commit"
+
+    # Custom filename override prints a helpful config note.
+    overrideMessages: list[str] = []
+    overrideResult = createStarterChangelog(
+        projectRoot=repo,
+        filename="docs/HISTORY.md",
+        onMessage=overrideMessages.append,
+    )
+    assert overrideResult.path == Path("docs/HISTORY.md")
+    assert (repo / "docs" / "HISTORY.md").is_file()
+    assert any('changelog-file = "docs/HISTORY.md"' in msg for msg in overrideMessages)
+
+    # Configured changelog-file + custom tag-format are respected without extra config note.
+    _runGit(repo, "tag", "-a", "release-2.0.0", "-m", "Release 2.0.0")
+    (repo / "tablish.kdl").write_text(
+        'tag-format "release-{version}"\nchangelog-file "docs/CHANGES.md"\n',
+        encoding="utf-8",
+    )
+    cfgMessages: list[str] = []
+    cfgResult = createStarterChangelog(projectRoot=repo, onMessage=cfgMessages.append)
+    assert cfgResult.path == Path("docs/CHANGES.md")
+    assert cfgResult.tagCount == 1
+    assert any("seeded from 1 version tag" in msg for msg in cfgMessages)
+    assert not any("Set `changelog-file" in msg for msg in cfgMessages)
+    assert "## [2.0.0]" in (repo / "docs" / "CHANGES.md").read_text(encoding="utf-8")
+
+    # Disabled changelog-file emits warning.
+    (repo / "tablish.kdl").write_text("changelog-file #false\n", encoding="utf-8")
+    disabledMessages: list[str] = []
+    createStarterChangelog(projectRoot=repo, dryRun=True, onMessage=disabledMessages.append)
+    assert any("`changelog-file` is currently disabled" in msg for msg in disabledMessages)
+
+
+def test_extract_latest_changelog_section() -> None:
+    """Extract the first semver H2 section after Unreleased, ignoring code fences."""
+    content = textwrap.dedent(
+        """\
+        # Changelog
+
+        ## [Unreleased]
+
+        ```md
+        ## 9.9.9
+        fake header inside fence
+        ```
+
+        - Upcoming work
+
+        ## [1.4.0] - 2026-12-22
+
+        ### Added
+        - Shiny feature.
+
+        ## [1.3.0] - 2026-12-01
+
+        - Older release.
+        """,
+    )
+    latest = extractLatestChangelogSection(content)
+    assert latest == ChangelogSection(
+        path=Path(DEFAULT_CHANGELOG_FILE),
+        version="1.4.0",
+        heading="## [1.4.0] - 2026-12-22",
+        body="### Added\n- Shiny feature.",
+    )
+
+    assert extractLatestChangelogSection("# Changelog\n\n## [Unreleased]\n\n- WIP\n") is None
+
+
+def test_extract_changelog_cli_stdout_file_targets_and_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Extract latest or targeted version to stdout or an arbitrary output file, with clear error handling."""
+    # Works even in a plain directory without git or pyproject.toml/tablish.kdl.
+    plainDir = tmp_path / "plain"
+    plainDir.mkdir()
+    (plainDir / "changelog.md").write_text(
+        textwrap.dedent(
+            """\
+            # Changelog
+
+            ## [Unreleased]
+            - WIP
+
+            ## [2.0.0] - 2026-12-22
+            - Major release notes.
+
+            ## [1.5.0] - 2026-11-01
+            - Earlier release notes.
+
+            ## [1.4.0] - 2026-10-01
+            """,
+        ),
+        encoding="utf-8",
+    )
+
+    # Default --extract prints latest version (2.0.0) to stdout cleanly.
+    assert main(["changelog", "--extract", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Major release notes.\n"
+
+    # --extract with output file outside project root writes file and stays silent on stdout.
+    outsideNotes = tmp_path / "runner_temp" / "release-notes.md"
+    assert main(["changelog", "--extract", str(outsideNotes), "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == ""
+    assert outsideNotes.read_text(encoding="utf-8") == "- Major release notes.\n"
+
+    # --target accepts both bare semver and tags matching tag-format.
+    assert main(["changelog", "--extract", "--target", "1.5.0", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Earlier release notes.\n"
+    assert main(["changelog", "--extract", "--target", "v1.5.0", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Earlier release notes.\n"
+
+    # Empty section, missing version, invalid target, and directory output fail cleanly.
+    assert main(["changelog", "--extract", "--target", "1.4.0", "-C", str(plainDir)]) == 1
+    assert "is empty" in capsys.readouterr().err
+
+    missingOut = tmp_path / "should_not_exist.md"
+    assert main(["changelog", "--extract", "--target", "9.9.9", str(missingOut), "-C", str(plainDir)]) == 1
+    assert "No section for version 9.9.9" in capsys.readouterr().err
+    assert not missingOut.exists()
+
+    assert main(["changelog", "--extract", "--target", "not-a-ver", "-C", str(plainDir)]) == 1
+    assert "Invalid version or tag" in capsys.readouterr().err
+
+    outDir = tmp_path / "dir_out"
+    outDir.mkdir()
+    with pytest.raises(ReleaseError, match="is a directory"):
+        extractChangelog(projectRoot=plainDir, outputPath=outDir)
+
+    # Project with semver 1.2.3, custom tag-format, and custom changelog-file ahead at 1.3.0.
+    repo, _ = _createRepoWithChangelog(
+        tmp_path,
+        name="extractcfg",
+        changelogContent="# Changelog\n\n## [Unreleased]\n\n## [1.3.0]\n- Ahead of semver.\n",
+        changelogRelPath="docs/CHANGES.md",
+        extraTablishToml='tag-format = "release-{version}"\nchangelog-file = "docs/CHANGES.md"\n',
+    )
+    # Default picks 1.3.0 (ahead of semver.txt's 1.2.3).
+    assert extractChangelog(projectRoot=repo).version == "1.3.0"
+    assert extractChangelog(projectRoot=repo, target="release-1.3.0").body == "- Ahead of semver."
+
+    # Missing changelog and disabled changelog fail with helpful messages.
+    (repo / "docs" / "CHANGES.md").unlink()
+    with pytest.raises(ReleaseError, match=r"Configured changelog-file 'docs/CHANGES\.md' was not found"):
+        extractChangelog(projectRoot=repo)
+
+    (repo / "tablish.kdl").write_text("changelog-file #false\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="Changelog is disabled"):
+        extractChangelog(projectRoot=repo)
+
+    emptyDir = tmp_path / "no_changelog"
+    emptyDir.mkdir()
+    with pytest.raises(ReleaseError, match=r"No CHANGELOG\.md found"):
+        extractChangelog(projectRoot=emptyDir)
