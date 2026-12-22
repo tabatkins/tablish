@@ -320,11 +320,12 @@ def _buildArgParser() -> argparse.ArgumentParser:
     changelogParser = subparsers.add_parser(
         "changelog",
         parents=[commonParser],
-        help="Create a starter changelog, append to or release Unreleased, or extract notes.",
+        help="Extract release notes (default), initialize a starter changelog, or update Unreleased.",
         description=(
-            "Create a starter Keep a Changelog file seeded from existing version tags and commit subjects "
-            + "(or a minimal template if no matching tags exist), pass --append to add a bullet to Unreleased, "
-            + "pass --release to promote Unreleased to a dated version heading, or pass --extract to extract notes."
+            "Extract the latest version's release notes from the changelog (default, or --extract), "
+            + "pass --init to create a starter Keep a Changelog file seeded from git history, "
+            + "pass --append to add a bullet to Unreleased, or pass --release to promote Unreleased "
+            + "to a dated version heading."
         ),
     )
     changelogParser.add_argument(
@@ -332,9 +333,16 @@ def _buildArgParser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help=(
-            "Optional relative changelog path (defaults to configured changelog-file or CHANGELOG.md), "
-            + "or output file path for --extract (prints to stdout if omitted)."
+            "Optional output file path when extracting (prints to stdout if omitted), "
+            + "or relative changelog path for --init/--append/--release (defaults to configured changelog-file "
+            + "or CHANGELOG.md)."
         ),
+    )
+    changelogParser.add_argument(
+        "--init",
+        dest="init",
+        action="store_true",
+        help="Create a starter Keep a Changelog file seeded from existing version tags and commits.",
     )
     changelogParser.add_argument(
         "--append",
@@ -359,26 +367,29 @@ def _buildArgParser() -> argparse.ArgumentParser:
         "--extract",
         dest="extract",
         action="store_true",
-        help="Extract a version's release notes from the changelog (defaults to the latest version in the file).",
+        help=(
+            "Extract a version's release notes from the changelog "
+            + "(default behavior; defaults to the latest version in the file)."
+        ),
     )
     changelogParser.add_argument(
         "--target",
         dest="target",
         default=None,
         metavar="VERSION_OR_TAG",
-        help="Version (MAJOR.MINOR.PATCH) or tag matching tag-format to extract with --extract.",
+        help="Version (MAJOR.MINOR.PATCH) or tag matching tag-format to extract (default or --extract).",
     )
     changelogParser.add_argument(
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help="Preview changelog changes without writing any files.",
+        help="Preview changelog changes without writing any files (for --init, --append, or --release).",
     )
     changelogParser.add_argument(
         "--force",
         dest="force",
         action="store_true",
-        help="Overwrite an existing starter changelog file.",
+        help="Overwrite an existing changelog file when running --init.",
     )
 
     return parser
@@ -438,7 +449,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
             projectDir=projectDir,
         )
     assert args.command == "changelog"
-    isExtract = bool(args.extract)
+    isInit = bool(args.init)
+    isExplicitExtract = bool(args.extract)
     changelogTarget: str | None = args.target
     changelogRelease: str | None = args.release_target
     rawAppend: list[str] | None = args.append_messages
@@ -446,29 +458,28 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
     activeModes = [
         flag
         for flag, isActive in (
+            ("--init", isInit),
             ("--append", bool(changelogAppend)),
             ("--release", changelogRelease is not None),
-            ("--extract", isExtract),
+            ("--extract", isExplicitExtract),
         )
         if isActive
     ]
     if len(activeModes) > 1:
         parser.error(f"cannot combine {' and '.join(activeModes)}.")
+    isExtract = isExplicitExtract or not activeModes
     if changelogTarget is not None and not isExtract:
-        parser.error("--target can only be used with --extract.")
-    if isExtract:
-        invalidExtractFlags = [flag for flag, isSet in (("--dry-run", args.dry_run), ("--force", args.force)) if isSet]
-        if invalidExtractFlags:
-            parser.error(f"cannot combine --extract with {', '.join(invalidExtractFlags)}.")
-    if changelogRelease is not None and args.force:
-        parser.error("cannot combine --release with --force.")
-    if changelogAppend and args.force:
-        parser.error("cannot combine --append with --force.")
+        parser.error("--target can only be used when extracting (default or --extract).")
+    if args.force and not isInit:
+        parser.error("--force can only be used with --init.")
+    if args.dry_run and isExtract:
+        parser.error("--dry-run can only be used with --init, --append, or --release.")
     changelogFilename: str | None = args.filename
     return ParsedArgs(
         options=ReleaseOptions(
             changelog=True,
             changelogFilename=changelogFilename,
+            initChangelog=isInit,
             extractChangelog=isExtract,
             changelogTarget=changelogTarget,
             changelogRelease=changelogRelease,
@@ -495,15 +506,14 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             createGithubReleaseWorkflow(options, projectRoot=projectDir, onMessage=print)
             return 0
         if options.changelog:
-            if options.extractChangelog:
-                outputPath = Path(options.changelogFilename) if options.changelogFilename is not None else None
-                section = extractChangelog(
+            if options.initChangelog:
+                createStarterChangelog(
                     projectRoot=projectDir,
-                    target=options.changelogTarget,
-                    outputPath=outputPath,
+                    filename=options.changelogFilename,
+                    dryRun=options.dryRun,
+                    force=options.force,
+                    onMessage=print,
                 )
-                if outputPath is None:
-                    print(section.body)
                 return 0
             if options.changelogRelease is not None:
                 promoteUnreleasedChangelog(
@@ -523,13 +533,14 @@ def main(argv: t.Sequence[str] | None = None) -> int:
                     onMessage=print,
                 )
                 return 0
-            createStarterChangelog(
+            outputPath = Path(options.changelogFilename) if options.changelogFilename is not None else None
+            section = extractChangelog(
                 projectRoot=projectDir,
-                filename=options.changelogFilename,
-                dryRun=options.dryRun,
-                force=options.force,
-                onMessage=print,
+                target=options.changelogTarget,
+                outputPath=outputPath,
             )
+            if outputPath is None:
+                print(section.body)
             return 0
         createRelease(options, projectRoot=projectDir, onMessage=print)
     except ReleaseError as exc:

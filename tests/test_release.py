@@ -307,17 +307,32 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(githubWorkflow=True, workflowFilename="gh-release"),
         Path("sub"),
     )
-    assert parseArgs(["changelog"]) == (ReleaseOptions(changelog=True), None)
-    assert parseArgs(["changelog", "CHANGES.md"]) == (
-        ReleaseOptions(changelog=True, changelogFilename="CHANGES.md"),
+    assert parseArgs(["changelog"]) == (ReleaseOptions(changelog=True, extractChangelog=True), None)
+    assert parseArgs(["changelog", "notes.md"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogFilename="notes.md"),
         None,
     )
-    assert parseArgs(["changelog", "--dry-run", "--force", "docs/CHANGELOG.md", "-C", "sub"]) == (
-        ReleaseOptions(dryRun=True, changelog=True, changelogFilename="docs/CHANGELOG.md", force=True),
+    assert parseArgs(["changelog", "--target", "v1.2.3"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogTarget="v1.2.3"),
+        None,
+    )
+    assert parseArgs(["changelog", "--init"]) == (ReleaseOptions(changelog=True, initChangelog=True), None)
+    assert parseArgs(["changelog", "--init", "CHANGES.md"]) == (
+        ReleaseOptions(changelog=True, initChangelog=True, changelogFilename="CHANGES.md"),
+        None,
+    )
+    assert parseArgs(["changelog", "--init", "--dry-run", "--force", "docs/CHANGELOG.md", "-C", "sub"]) == (
+        ReleaseOptions(
+            dryRun=True,
+            changelog=True,
+            initChangelog=True,
+            changelogFilename="docs/CHANGELOG.md",
+            force=True,
+        ),
         Path("sub"),
     )
-    assert parseArgs(["-C", "sub", "changelog", "HISTORY.md"]) == (
-        ReleaseOptions(changelog=True, changelogFilename="HISTORY.md"),
+    assert parseArgs(["-C", "sub", "changelog", "--init", "HISTORY.md"]) == (
+        ReleaseOptions(changelog=True, initChangelog=True, changelogFilename="HISTORY.md"),
         Path("sub"),
     )
     assert parseArgs(["changelog", "--extract"]) == (
@@ -390,7 +405,12 @@ def test_parse_args_modes() -> None:
         ["github-workflow", "--no-tag"],
         ["github-workflow", "--verbose-pypi"],
         ["changelog", "a.md", "b.md"],
-        ["changelog", "--target", "1.2.3"],
+        ["changelog", "--dry-run"],
+        ["changelog", "--force"],
+        ["changelog", "--init", "--extract"],
+        ["changelog", "--init", "--release=break"],
+        ["changelog", "--init", "--append=hi"],
+        ["changelog", "--init", "--target", "1.2.3"],
         ["changelog", "--extract", "--dry-run"],
         ["changelog", "--extract", "--force"],
         ["changelog", "--extract", "--release=break"],

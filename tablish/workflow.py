@@ -207,14 +207,7 @@ def createGithubReleaseWorkflow(
             "Cannot combine 'github-workflow' with --test, --skip-lint, --skip-changelog, --no-tag, or --verbose-pypi."
         )
         raise ReleaseError(msg)
-    if (
-        opts.changelog
-        or opts.changelogFilename is not None
-        or opts.extractChangelog
-        or opts.changelogTarget is not None
-        or opts.changelogRelease is not None
-        or opts.changelogAppend
-    ):
+    if opts.hasChangelogOptions:
         msg = "Cannot combine 'github-workflow' with changelog options."
         raise ReleaseError(msg)
 

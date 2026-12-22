@@ -45,11 +45,25 @@ class ReleaseOptions:
     workflowFilename: str | None = None
     changelog: bool = False
     changelogFilename: str | None = None
+    initChangelog: bool = False
     extractChangelog: bool = False
     changelogTarget: str | None = None
     changelogRelease: str | None = None
     changelogAppend: tuple[str, ...] = ()
     force: bool = False
+
+    @property
+    def hasChangelogOptions(self) -> bool:
+        """Return True if any changelog-specific option is set."""
+        return bool(
+            self.changelog
+            or self.changelogFilename is not None
+            or self.initChangelog
+            or self.extractChangelog
+            or self.changelogTarget is not None
+            or self.changelogRelease is not None
+            or self.changelogAppend,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,7 +574,7 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
     if options.githubWorkflow:
         msg = "Use createGithubReleaseWorkflow() to generate a GitHub Actions workflow rather than createRelease()."
         raise ReleaseError(msg)
-    if options.changelog or options.extractChangelog:
+    if options.changelog or options.initChangelog or options.extractChangelog:
         msg = "Use createStarterChangelog() or extractChangelog() rather than createRelease()."
         raise ReleaseError(msg)
     if options.workflowFilename is not None:
@@ -1141,13 +1155,7 @@ def resumeRelease(
     if opts.workflowFilename is not None:
         msg = "Cannot combine 'resume' with a workflow filename."
         raise ReleaseError(msg)
-    if (
-        opts.changelogFilename is not None
-        or opts.extractChangelog
-        or opts.changelogTarget is not None
-        or opts.changelogRelease is not None
-        or opts.changelogAppend
-    ):
+    if opts.hasChangelogOptions:
         msg = "Cannot combine 'resume' with changelog options."
         raise ReleaseError(msg)
     if opts.force:

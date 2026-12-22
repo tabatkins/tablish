@@ -569,22 +569,22 @@ def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
             projectRoot=repo,
         )
 
-    # CLI exit codes: dry-run, create, conflict, --force, -C before subcommand, invalid filename.
-    assert main(["changelog", "--dry-run", "-C", str(repo)]) == 0
+    # CLI exit codes: --init dry-run, create, conflict, --force, -C before subcommand, invalid filename.
+    assert main(["changelog", "--init", "--dry-run", "-C", str(repo)]) == 0
     assert "Dry run: would create CHANGELOG.md" in capsys.readouterr().out
     assert not changelogPath.exists()
 
-    assert main(["-C", str(repo), "changelog"]) == 0
+    assert main(["-C", str(repo), "changelog", "--init"]) == 0
     assert "Created CHANGELOG.md" in capsys.readouterr().out
     assert changelogPath.is_file()
 
-    assert main(["changelog", "-C", str(repo)]) == 1
+    assert main(["changelog", "--init", "-C", str(repo)]) == 1
     assert "already exists" in capsys.readouterr().err
 
-    assert main(["changelog", "--force", "-C", str(repo)]) == 0
+    assert main(["changelog", "--init", "--force", "-C", str(repo)]) == 0
     assert "Updated CHANGELOG.md" in capsys.readouterr().out
 
-    assert main(["changelog", "../bad.md", "-C", str(repo)]) == 1
+    assert main(["changelog", "--init", "../bad.md", "-C", str(repo)]) == 1
     assert "relative path" in capsys.readouterr().err
 
 
@@ -737,9 +737,16 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
         encoding="utf-8",
     )
 
-    # Default --extract prints latest version (2.0.0) to stdout cleanly.
+    # Default `tablish changelog` (and explicit `--extract`) prints latest version (2.0.0) to stdout cleanly.
+    assert main(["changelog", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Major release notes.\n"
+
     assert main(["changelog", "--extract", "-C", str(plainDir)]) == 0
     assert capsys.readouterr().out == "- Major release notes.\n"
+
+    # Default extract with --target works without explicit --extract too.
+    assert main(["changelog", "--target", "1.5.0", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Earlier release notes.\n"
 
     # --extract with output file outside project root writes file and stays silent on stdout.
     outsideNotes = tmp_path / "runner_temp" / "release-notes.md"
