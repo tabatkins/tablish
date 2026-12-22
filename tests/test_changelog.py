@@ -14,12 +14,14 @@ import pytest
 
 from tablish import (
     DEFAULT_CHANGELOG_FILE,
+    ChangelogAppendResult,
     ChangelogPromoteResult,
     ChangelogReleaseEntry,
     ChangelogResult,
     ChangelogSection,
     ReleaseError,
     ReleaseOptions,
+    appendUnreleasedChangelog,
     collectReleaseMetadata,
     createGithubReleaseWorkflow,
     createRelease,
@@ -31,6 +33,7 @@ from tablish import (
     main,
     promoteUnreleasedChangelog,
     release as releaseMod,
+    renderAppendedChangelog,
     renderPromotedChangelog,
     renderStarterChangelog,
     resolveChangelogOutputPath,
@@ -542,10 +545,14 @@ def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
         createRelease(ReleaseOptions(bump="bugfix", changelogTarget="1.2.3"), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelogRelease"):
         createRelease(ReleaseOptions(bump="bugfix", changelogRelease="break"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogAppend"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogAppend=("Add item.",)), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelog options"):
         resumeRelease(ReleaseOptions(resume=True, extractChangelog=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelog options"):
         resumeRelease(ReleaseOptions(resume=True, changelogRelease="break"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelog options"):
+        resumeRelease(ReleaseOptions(resume=True, changelogAppend=("Add item.",)), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelog options"):
         createGithubReleaseWorkflow(
             ReleaseOptions(githubWorkflow=True, changelogTarget="v1.2.3"),
@@ -554,6 +561,11 @@ def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
     with pytest.raises(ReleaseError, match="changelog options"):
         createGithubReleaseWorkflow(
             ReleaseOptions(githubWorkflow=True, changelogRelease="v1.2.3"),
+            projectRoot=repo,
+        )
+    with pytest.raises(ReleaseError, match="changelog options"):
+        createGithubReleaseWorkflow(
+            ReleaseOptions(githubWorkflow=True, changelogAppend=("Add item.",)),
             projectRoot=repo,
         )
 
@@ -937,3 +949,130 @@ def test_promote_unreleased_changelog_targets_dry_run_and_cli(
         promoteUnreleasedChangelog("nonsense", projectRoot=repo, filename="docs/HISTORY.md")
     with pytest.raises(ReleaseError, match="was not found"):
         promoteUnreleasedChangelog("1.0.0", projectRoot=repo, filename="docs/MISSING.md")
+
+
+def test_render_appended_changelog_variants() -> None:
+    """Append bullets to existing lists or start fresh lists across Markdown structures and CRLF."""
+    # 1. Existing `- ` bullet list appends immediately below last item.
+    bulletContent = "# Changelog\n\n## [Unreleased]\n\n- First.\n- Second.\n\n## [1.0.0]\n- Init.\n"
+    assert (
+        renderAppendedChangelog(bulletContent, "Third.")
+        == "# Changelog\n\n## [Unreleased]\n\n- First.\n- Second.\n- Third.\n\n## [1.0.0]\n- Init.\n"
+    )
+
+    # 2. Existing `* ` list preserves bullet marker, including after nested/continuation lines.
+    starContent = "# Changelog\n\n## [Unreleased]\n\n* First\n  continued.\n  * Sub-item.\n\n## [1.0.0]\n- Init.\n"
+    assert (
+        renderAppendedChangelog(starContent, "Second.")
+        == "# Changelog\n\n## [Unreleased]\n\n* First\n  continued.\n  * Sub-item.\n* Second.\n\n## [1.0.0]\n- Init.\n"
+    )
+
+    # 3. Last thing is a prose paragraph -> starts a fresh `- ` list after a blank line.
+    proseContent = "# Changelog\n\n## [Unreleased]\n\n- Old bullet.\n\nSome prose note.\n\n## [1.0.0]\n- Init.\n"
+    assert renderAppendedChangelog(proseContent, "Fresh bullet.") == (
+        "# Changelog\n\n## [Unreleased]\n\n- Old bullet.\n\nSome prose note.\n\n- Fresh bullet.\n\n## [1.0.0]\n- Init.\n"
+    )
+
+    # 4. Last thing is an H3 heading or ordered list -> starts a fresh `- ` list.
+    headingContent = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n## [1.0.0]\n- Init.\n"
+    assert (
+        renderAppendedChangelog(headingContent, "New API.")
+        == "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- New API.\n\n## [1.0.0]\n- Init.\n"
+    )
+    orderedContent = "# Changelog\n\n## [Unreleased]\n\n1. Step one.\n\n## [1.0.0]\n- Init.\n"
+    assert (
+        renderAppendedChangelog(orderedContent, "Bullet note.")
+        == "# Changelog\n\n## [Unreleased]\n\n1. Step one.\n\n- Bullet note.\n\n## [1.0.0]\n- Init.\n"
+    )
+
+    # 5. Last thing is a top-level fenced code block containing `- fake` -> starts a fresh list.
+    fencedContent = (
+        "# Changelog\n\n```md\n## [Unreleased]\n```\n\n## [Unreleased]\n\n```sh\n- not a bullet\n```\n\n## [1.0.0]\n"
+    )
+    assert renderAppendedChangelog(fencedContent, "Real bullet.") == (
+        "# Changelog\n\n```md\n## [Unreleased]\n```\n\n## [Unreleased]\n\n"
+        + "```sh\n- not a bullet\n```\n\n- Real bullet.\n\n## [1.0.0]\n"
+    )
+
+    # 6. Empty Unreleased (with blank line, without blank line, and at EOF without trailing newline).
+    assert (
+        renderAppendedChangelog("# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n", "First!")
+        == "# Changelog\n\n## [Unreleased]\n\n- First!\n\n## [1.0.0]\n"
+    )
+    assert (
+        renderAppendedChangelog("# Changelog\n\n## [Unreleased]\n## [1.0.0]\n", "First!")
+        == "# Changelog\n\n## [Unreleased]\n\n- First!\n\n## [1.0.0]\n"
+    )
+    assert (
+        renderAppendedChangelog("# Changelog\n\n## [Unreleased]", "First!")
+        == "# Changelog\n\n## [Unreleased]\n\n- First!\n"
+    )
+
+    # 7. Multiline message indents continuation lines and CRLF endings are preserved.
+    crlfContent = "# Changelog\r\n\r\n## [Unreleased]\r\n\r\n- Existing.\r\n"
+    assert (
+        renderAppendedChangelog(crlfContent, "Line one.\nLine two.")
+        == "# Changelog\r\n\r\n## [Unreleased]\r\n\r\n- Existing.\r\n- Line one.\r\n  Line two.\r\n"
+    )
+
+    # 8. Errors on missing Unreleased or blank message.
+    with pytest.raises(ReleaseError, match="No 'Unreleased' section found"):
+        renderAppendedChangelog("# Changelog\n\n## [1.0.0]\n- Init.\n", "Hello.")
+    with pytest.raises(ReleaseError, match="must be non-empty"):
+        renderAppendedChangelog(bulletContent, "   \n  ")
+
+
+def test_append_unreleased_changelog_cli_multiple_dry_run_and_promote(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Append via dry-run, single/repeated CLI --append, custom filename, and promote cleanly."""
+    initialChangelog = "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-12-01\n\n- Initial.\n"
+    repo, _ = _createRepoWithChangelog(tmp_path, name="appenddemo", changelogContent=initialChangelog)
+
+    # Dry-run previews without touching CHANGELOG.md.
+    dryMessages: list[str] = []
+    dryResult = appendUnreleasedChangelog(
+        "Preview entry.",
+        projectRoot=repo,
+        dryRun=True,
+        onMessage=dryMessages.append,
+    )
+    assert dryResult == ChangelogAppendResult(
+        path=Path("CHANGELOG.md"),
+        entries=("Preview entry.",),
+        content="# Changelog\n\n## [Unreleased]\n\n- Preview entry.\n\n## [1.2.3] - 2026-12-01\n\n- Initial.\n",
+        dryRun=True,
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == initialChangelog
+    assert any("would append 1 entry" in msg for msg in dryMessages)
+
+    # Single and repeated CLI `--append` flags work and compose cleanly.
+    assert main(["changelog", "--append=First feature.", "-C", str(repo)]) == 0
+    assert "appended 1 entry to Unreleased" in capsys.readouterr().out
+
+    assert main(["changelog", "--append=Second feature.", "--append", "Third fix.", "-C", str(repo)]) == 0
+    assert "appended 2 entries to Unreleased" in capsys.readouterr().out
+
+    # Promoting and extracting the appended entries works seamlessly end-to-end.
+    promoteUnreleasedChangelog("feature", projectRoot=repo, releaseDate=datetime.date(2026, 12, 22))
+    extracted = extractChangelog(projectRoot=repo)
+    assert extracted.version == "1.3.0"
+    assert extracted.body == "- First feature.\n- Second feature.\n- Third fix."
+
+    # Empty message, disabled config, and explicit filename override.
+    assert main(["changelog", "--append=   ", "-C", str(repo)]) == 1
+    assert "must be non-empty" in capsys.readouterr().err
+
+    customFile = repo / "docs" / "HISTORY.md"
+    customFile.parent.mkdir()
+    customFile.write_text("# History\n\n## [Unreleased]\n\nSome intro.\n", encoding="utf-8")
+    (repo / "tablish.kdl").write_text("changelog-file #false\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="Changelog is disabled"):
+        appendUnreleasedChangelog("Blocked.", projectRoot=repo)
+    appendUnreleasedChangelog("Allowed via filename.", projectRoot=repo, filename="docs/HISTORY.md")
+    assert customFile.read_text(encoding="utf-8") == (
+        "# History\n\n## [Unreleased]\n\nSome intro.\n\n- Allowed via filename.\n"
+    )
+    with pytest.raises(ReleaseError, match="At least one"):
+        appendUnreleasedChangelog([], projectRoot=repo, filename="docs/HISTORY.md")

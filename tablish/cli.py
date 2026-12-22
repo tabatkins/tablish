@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 
 from . import t
-from .changelog import createStarterChangelog, extractChangelog, promoteUnreleasedChangelog
+from .changelog import (
+    appendUnreleasedChangelog,
+    createStarterChangelog,
+    extractChangelog,
+    promoteUnreleasedChangelog,
+)
 from .config import ReleaseError
 from .info import MetadataItem, ReleaseMetadata, collectReleaseMetadata
 from .release import ReleaseOptions, createRelease, resumeRelease
@@ -315,11 +320,11 @@ def _buildArgParser() -> argparse.ArgumentParser:
     changelogParser = subparsers.add_parser(
         "changelog",
         parents=[commonParser],
-        help="Create a starter changelog, promote Unreleased for a release, or extract release notes.",
+        help="Create a starter changelog, append to or release Unreleased, or extract notes.",
         description=(
             "Create a starter Keep a Changelog file seeded from existing version tags and commit subjects "
-            + "(or a minimal template if no matching tags exist), pass --release to promote Unreleased "
-            + "to a dated version heading, or pass --extract to extract release notes."
+            + "(or a minimal template if no matching tags exist), pass --append to add a bullet to Unreleased, "
+            + "pass --release to promote Unreleased to a dated version heading, or pass --extract to extract notes."
         ),
     )
     changelogParser.add_argument(
@@ -330,6 +335,14 @@ def _buildArgParser() -> argparse.ArgumentParser:
             "Optional relative changelog path (defaults to configured changelog-file or CHANGELOG.md), "
             + "or output file path for --extract (prints to stdout if omitted)."
         ),
+    )
+    changelogParser.add_argument(
+        "--append",
+        dest="append_messages",
+        action="append",
+        default=None,
+        metavar="MESSAGE",
+        help="Append MESSAGE as a bulleted entry in the Unreleased section (may be repeated).",
     )
     changelogParser.add_argument(
         "--release",
@@ -428,8 +441,19 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
     isExtract = bool(args.extract)
     changelogTarget: str | None = args.target
     changelogRelease: str | None = args.release_target
-    if isExtract and changelogRelease is not None:
-        parser.error("cannot combine --extract with --release.")
+    rawAppend: list[str] | None = args.append_messages
+    changelogAppend: tuple[str, ...] = tuple(rawAppend) if rawAppend is not None else ()
+    activeModes = [
+        flag
+        for flag, isActive in (
+            ("--append", bool(changelogAppend)),
+            ("--release", changelogRelease is not None),
+            ("--extract", isExtract),
+        )
+        if isActive
+    ]
+    if len(activeModes) > 1:
+        parser.error(f"cannot combine {' and '.join(activeModes)}.")
     if changelogTarget is not None and not isExtract:
         parser.error("--target can only be used with --extract.")
     if isExtract:
@@ -438,6 +462,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
             parser.error(f"cannot combine --extract with {', '.join(invalidExtractFlags)}.")
     if changelogRelease is not None and args.force:
         parser.error("cannot combine --release with --force.")
+    if changelogAppend and args.force:
+        parser.error("cannot combine --append with --force.")
     changelogFilename: str | None = args.filename
     return ParsedArgs(
         options=ReleaseOptions(
@@ -446,6 +472,7 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
             extractChangelog=isExtract,
             changelogTarget=changelogTarget,
             changelogRelease=changelogRelease,
+            changelogAppend=changelogAppend,
             dryRun=bool(args.dry_run),
             force=bool(args.force),
         ),
@@ -481,6 +508,15 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             if options.changelogRelease is not None:
                 promoteUnreleasedChangelog(
                     options.changelogRelease,
+                    projectRoot=projectDir,
+                    filename=options.changelogFilename,
+                    dryRun=options.dryRun,
+                    onMessage=print,
+                )
+                return 0
+            if options.changelogAppend:
+                appendUnreleasedChangelog(
+                    options.changelogAppend,
                     projectRoot=projectDir,
                     filename=options.changelogFilename,
                     dryRun=options.dryRun,

@@ -213,6 +213,7 @@ def createGithubReleaseWorkflow(
         or opts.extractChangelog
         or opts.changelogTarget is not None
         or opts.changelogRelease is not None
+        or opts.changelogAppend
     ):
         msg = "Cannot combine 'github-workflow' with changelog options."
         raise ReleaseError(msg)

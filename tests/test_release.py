@@ -350,6 +350,21 @@ def test_parse_args_modes() -> None:
         ),
         Path("sub"),
     )
+    assert parseArgs(["changelog", "--append=Add feature."]) == (
+        ReleaseOptions(changelog=True, changelogAppend=("Add feature.",)),
+        None,
+    )
+    assert parseArgs(
+        ["changelog", "--append", "First.", "--append=Second.", "--dry-run", "docs/CHANGES.md", "-C", "sub"],
+    ) == (
+        ReleaseOptions(
+            changelog=True,
+            changelogAppend=("First.", "Second."),
+            changelogFilename="docs/CHANGES.md",
+            dryRun=True,
+        ),
+        Path("sub"),
+    )
 
     for badArgv in (
         [],
@@ -382,6 +397,10 @@ def test_parse_args_modes() -> None:
         ["changelog", "--extract", "a.md", "b.md"],
         ["changelog", "--release=break", "--force"],
         ["changelog", "--release=break", "--target", "1.2.3"],
+        ["changelog", "--append=hi", "--release=break"],
+        ["changelog", "--append=hi", "--extract"],
+        ["changelog", "--append=hi", "--force"],
+        ["changelog", "--append=hi", "--target", "1.2.3"],
         ["changelog", "--test"],
         ["changelog", "--skip-lint"],
         ["changelog", "--skip-changelog"],

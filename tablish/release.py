@@ -48,6 +48,7 @@ class ReleaseOptions:
     extractChangelog: bool = False
     changelogTarget: str | None = None
     changelogRelease: str | None = None
+    changelogAppend: tuple[str, ...] = ()
     force: bool = False
 
 
@@ -573,6 +574,9 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
         raise ReleaseError(msg)
     if options.changelogRelease is not None:
         msg = "changelogRelease is only supported with 'changelog --release'."
+        raise ReleaseError(msg)
+    if options.changelogAppend:
+        msg = "changelogAppend is only supported with 'changelog --append'."
         raise ReleaseError(msg)
     if options.force:
         msg = "--force is only supported with 'github-workflow' or 'changelog'."
@@ -1142,6 +1146,7 @@ def resumeRelease(
         or opts.extractChangelog
         or opts.changelogTarget is not None
         or opts.changelogRelease is not None
+        or opts.changelogAppend
     ):
         msg = "Cannot combine 'resume' with changelog options."
         raise ReleaseError(msg)

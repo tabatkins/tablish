@@ -32,6 +32,7 @@ _UNRELEASED_HEADING_RE: t.Final[re.Pattern[str]] = re.compile(
 _VERSION_HEADING_STYLE_RE: t.Final[re.Pattern[str]] = re.compile(
     r"^##[ \t]+(?P<bracket>\[)?(?P<vprefix>[vV])?[0-9]+\.[0-9]+\.[0-9]+",
 )
+_TOP_LEVEL_BULLET_RE: t.Final[re.Pattern[str]] = re.compile(r"^(?P<marker>[-*+])[ \t]+\S")
 _CHANGELOG_HEADER: t.Final[str] = textwrap.dedent(
     """\
     # Changelog
@@ -83,6 +84,26 @@ class ChangelogPromoteResult:
     heading: str
     content: str
     dryRun: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ChangelogAppendResult:
+    """Summary of appending one or more bulleted entries to the Unreleased changelog section."""
+
+    path: Path
+    entries: tuple[str, ...]
+    content: str
+    dryRun: bool
+
+
+class _LoadedChangelog(t.NamedTuple):
+    """Resolved project root, config, changelog path, and current UTF-8 content."""
+
+    root: Path
+    config: TablishConfig
+    relPath: Path
+    fullPath: Path
+    content: str
 
 
 class PromotedChangelog(t.NamedTuple):
@@ -229,14 +250,13 @@ def extractLatestChangelogSection(
     return _extractSectionMatching(content, _matchAnyVersion, path=path)
 
 
-def extractChangelog(
+def _loadExistingChangelog(
+    projectRoot: Path | None,
     *,
-    projectRoot: Path | None = None,
-    config: TablishConfig | None = None,
-    target: str | None = None,
-    outputPath: Path | None = None,
-) -> ChangelogSection:
-    """Extract a non-empty version section from the project's changelog (defaulting to latest version)."""
+    config: TablishConfig | None,
+    inputFilename: str | None,
+) -> _LoadedChangelog:
+    """Resolve config, locate an existing changelog file, and read its UTF-8 content."""
     root = (projectRoot or Path.cwd()).resolve()
     if config is not None:
         resolvedConfig = config
@@ -245,14 +265,27 @@ def extractChangelog(
     else:
         resolvedConfig = TablishConfig(hasPyproject=False)
 
-    if not resolvedConfig.changelogEnabled:
+    if inputFilename is None and not resolvedConfig.changelogEnabled:
         msg = "Changelog is disabled in your tablish config (`changelog-file = false`)."
         raise ReleaseError(msg)
 
-    resolvedRelPath = findChangelogFile(root, resolvedConfig.changelogFile)
+    if inputFilename is not None:
+        explicitRelPath = resolveChangelogOutputPath(inputFilename)
+        resolvedRelPath = findChangelogFile(root, explicitRelPath)
+        missingLabel = explicitRelPath.as_posix()
+    else:
+        resolvedRelPath = findChangelogFile(root, resolvedConfig.changelogFile)
+        missingLabel = (
+            resolvedConfig.changelogFile.as_posix()
+            if resolvedConfig.changelogFile is not None
+            else DEFAULT_CHANGELOG_FILE
+        )
+
     if resolvedRelPath is None:
-        if resolvedConfig.changelogFile is not None:
-            msg = f"Configured changelog-file '{resolvedConfig.changelogFile.as_posix()}' was not found in {root}."
+        if inputFilename is not None:
+            msg = f"Changelog file '{missingLabel}' was not found in {root}."
+        elif resolvedConfig.changelogFile is not None:
+            msg = f"Configured changelog-file '{missingLabel}' was not found in {root}."
         else:
             msg = f"No {DEFAULT_CHANGELOG_FILE} found in {root}."
         raise ReleaseError(msg)
@@ -265,16 +298,36 @@ def extractChangelog(
         msg = f"Error reading {relDisplay}: {exc}"
         raise ReleaseError(msg) from exc
 
+    return _LoadedChangelog(
+        root=root,
+        config=resolvedConfig,
+        relPath=resolvedRelPath,
+        fullPath=fullPath,
+        content=content,
+    )
+
+
+def extractChangelog(
+    *,
+    projectRoot: Path | None = None,
+    config: TablishConfig | None = None,
+    target: str | None = None,
+    outputPath: Path | None = None,
+) -> ChangelogSection:
+    """Extract a non-empty version section from the project's changelog (defaulting to latest version)."""
+    loaded = _loadExistingChangelog(projectRoot, config=config, inputFilename=None)
+    relDisplay = loaded.relPath.as_posix()
+
     if target is not None:
         version = versionMod.formatSemver(
-            versionMod.parseVersionOrTag(target, tagFormat=resolvedConfig.tagFormat),
+            versionMod.parseVersionOrTag(target, tagFormat=loaded.config.tagFormat),
         )
-        section = extractChangelogSection(content, version, path=resolvedRelPath)
+        section = extractChangelogSection(loaded.content, version, path=loaded.relPath)
         if section is None:
             msg = f"No section for version {version} found in {relDisplay}."
             raise ReleaseError(msg)
     else:
-        section = extractLatestChangelogSection(content, path=resolvedRelPath)
+        section = extractLatestChangelogSection(loaded.content, path=loaded.relPath)
         if section is None:
             msg = f"No version section found in {relDisplay}."
             raise ReleaseError(msg)
@@ -390,78 +443,193 @@ def promoteUnreleasedChangelog(
     onMessage: t.MessageCallback | None = None,
 ) -> ChangelogPromoteResult:
     """Promote the Unreleased changelog section to the target release version and add a fresh Unreleased section."""
-    root = (projectRoot or Path.cwd()).resolve()
-    if config is not None:
-        resolvedConfig = config
-    elif (root / "pyproject.toml").is_file() or (root / TABLISH_KDL_FILENAME).is_file():
-        resolvedConfig = loadConfig(root)
-    else:
-        resolvedConfig = TablishConfig(hasPyproject=False)
-
-    if filename is None and not resolvedConfig.changelogEnabled:
-        msg = "Changelog is disabled in your tablish config (`changelog-file = false`)."
-        raise ReleaseError(msg)
-
-    if filename is not None:
-        explicitRelPath = resolveChangelogOutputPath(filename)
-        resolvedRelPath = findChangelogFile(root, explicitRelPath)
-        missingLabel = explicitRelPath.as_posix()
-    else:
-        resolvedRelPath = findChangelogFile(root, resolvedConfig.changelogFile)
-        missingLabel = (
-            resolvedConfig.changelogFile.as_posix()
-            if resolvedConfig.changelogFile is not None
-            else DEFAULT_CHANGELOG_FILE
-        )
-
-    if resolvedRelPath is None:
-        if filename is not None or resolvedConfig.changelogFile is not None:
-            msg = f"Changelog file '{missingLabel}' was not found in {root}."
-        else:
-            msg = f"No {DEFAULT_CHANGELOG_FILE} found in {root}."
-        raise ReleaseError(msg)
-
+    loaded = _loadExistingChangelog(projectRoot, config=config, inputFilename=filename)
     newVersion = versionMod.resolveReleaseTargetVersion(
         target,
-        semverPath=root / resolvedConfig.semverFile,
-        isPyproject=versionMod.isPyprojectVersionFile(resolvedConfig.semverFile),
-        tagFormat=resolvedConfig.tagFormat,
+        semverPath=loaded.root / loaded.config.semverFile,
+        isPyproject=versionMod.isPyprojectVersionFile(loaded.config.semverFile),
+        tagFormat=loaded.config.tagFormat,
     )
-    fullPath = root / resolvedRelPath
-    relDisplay = resolvedRelPath.as_posix()
-    try:
-        content = fullPath.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        msg = f"Error reading {relDisplay}: {exc}"
-        raise ReleaseError(msg) from exc
-
+    relDisplay = loaded.relPath.as_posix()
     updatedContent, newHeading = renderPromotedChangelog(
-        content,
+        loaded.content,
         newVersion,
         releaseDate=releaseDate,
-        path=resolvedRelPath,
+        path=loaded.relPath,
     )
 
     if dryRun:
         _emit(onMessage, f"Dry run: would promote Unreleased in {relDisplay} to {newHeading!r}:\n")
         _emit(onMessage, updatedContent.rstrip("\n"))
         return ChangelogPromoteResult(
-            path=resolvedRelPath,
+            path=loaded.relPath,
             version=newVersion,
             heading=newHeading,
             content=updatedContent,
             dryRun=True,
         )
 
-    fullPath.write_text(updatedContent, encoding="utf-8")
+    loaded.fullPath.write_text(updatedContent, encoding="utf-8")
     _emit(
         onMessage,
         f"Updated {relDisplay}: promoted Unreleased to {newHeading!r} and added a fresh Unreleased section.",
     )
     return ChangelogPromoteResult(
-        path=resolvedRelPath,
+        path=loaded.relPath,
         version=newVersion,
         heading=newHeading,
+        content=updatedContent,
+        dryRun=False,
+    )
+
+
+def _formatBulletLines(message: str, *, marker: str, eol: str) -> list[str]:
+    """Format a message into Markdown bullet list line(s) ending with eol."""
+    cleaned = message.strip()
+    if not cleaned:
+        msg = "Changelog entry message must be non-empty."
+        raise ReleaseError(msg)
+    msgLines = cleaned.splitlines()
+    formatted = [f"{marker} {msgLines[0].rstrip()}{eol}"]
+    for extraLine in msgLines[1:]:
+        formatted.append(f"  {extraLine.rstrip()}{eol}" if extraLine.strip() else eol)
+    return formatted
+
+
+def renderAppendedChangelog(
+    content: str,
+    message: str,
+    *,
+    path: Path = Path(DEFAULT_CHANGELOG_FILE),
+) -> str:
+    """Append a bulleted entry to the Unreleased section, starting a fresh bullet list if needed."""
+    relDisplay = path.as_posix()
+    rawLines = content.splitlines(keepends=True)
+
+    fenceChar: str | None = None
+    fenceLen = 0
+    unreleasedIdx: int | None = None
+    sectionEndIdx = len(rawLines)
+    lastContentIdx: int | None = None
+    inBulletList = False
+    bulletMarker = "-"
+
+    for idx, rawLine in enumerate(rawLines):
+        lineBody = rawLine.rstrip("\r\n")
+        fenceMatch = _FENCE_RE.match(lineBody)
+        if fenceChar is not None:
+            if (
+                fenceMatch is not None
+                and fenceMatch.group(1)[0] == fenceChar
+                and len(fenceMatch.group(1)) >= fenceLen
+                and not fenceMatch.group(2).strip()
+            ):
+                fenceChar = None
+                fenceLen = 0
+            if unreleasedIdx is not None:
+                lastContentIdx = idx
+            continue
+
+        if fenceMatch is not None and (fenceMatch.group(1)[0] != "`" or "`" not in fenceMatch.group(2)):
+            fenceChar = fenceMatch.group(1)[0]
+            fenceLen = len(fenceMatch.group(1))
+            if unreleasedIdx is not None:
+                lastContentIdx = idx
+                if not lineBody.startswith((" ", "\t")):
+                    inBulletList = False
+            continue
+
+        if unreleasedIdx is None:
+            if _UNRELEASED_HEADING_RE.match(lineBody) is not None:
+                unreleasedIdx = idx
+            continue
+
+        if _SECTION_BOUNDARY_RE.match(lineBody) is not None:
+            sectionEndIdx = idx
+            break
+
+        if not lineBody.strip():
+            continue
+
+        lastContentIdx = idx
+        bulletMatch = _TOP_LEVEL_BULLET_RE.match(lineBody)
+        if bulletMatch is not None:
+            inBulletList = True
+            bulletMarker = bulletMatch.group("marker")
+        elif inBulletList and lineBody.startswith((" ", "\t")):
+            pass
+        else:
+            inBulletList = False
+
+    if unreleasedIdx is None:
+        msg = f"No 'Unreleased' section found in {relDisplay}."
+        raise ReleaseError(msg)
+
+    unreleasedRaw = rawLines[unreleasedIdx]
+    unreleasedBody = unreleasedRaw.rstrip("\r\n")
+    eol = unreleasedRaw[len(unreleasedBody) :] or "\n"
+    if not unreleasedRaw.endswith(("\n", "\r")):
+        rawLines[unreleasedIdx] = unreleasedBody + eol
+
+    entryLines = _formatBulletLines(message, marker=bulletMarker if inBulletList else "-", eol=eol)
+
+    if lastContentIdx is None:
+        replacement = [eol, *entryLines]
+        if sectionEndIdx < len(rawLines):
+            replacement.append(eol)
+        rawLines[unreleasedIdx + 1 : sectionEndIdx] = replacement
+        return "".join(rawLines)
+
+    if not rawLines[lastContentIdx].endswith(("\n", "\r")):
+        rawLines[lastContentIdx] = rawLines[lastContentIdx] + eol
+
+    insertLines = entryLines if inBulletList else [eol, *entryLines]
+    rawLines[lastContentIdx + 1 : lastContentIdx + 1] = insertLines
+    return "".join(rawLines)
+
+
+def appendUnreleasedChangelog(
+    messages: str | t.Sequence[str],
+    *,
+    projectRoot: Path | None = None,
+    config: TablishConfig | None = None,
+    filename: str | None = None,
+    dryRun: bool = False,
+    onMessage: t.MessageCallback | None = None,
+) -> ChangelogAppendResult:
+    """Append one or more bulleted entries to the Unreleased section of the project's changelog."""
+    entryList = [messages] if isinstance(messages, str) else list(messages)
+    if not entryList:
+        msg = "At least one changelog entry message is required."
+        raise ReleaseError(msg)
+
+    loaded = _loadExistingChangelog(projectRoot, config=config, inputFilename=filename)
+    relDisplay = loaded.relPath.as_posix()
+
+    updatedContent = loaded.content
+    cleanedEntries: list[str] = []
+    for entry in entryList:
+        updatedContent = renderAppendedChangelog(updatedContent, entry, path=loaded.relPath)
+        cleanedEntries.append(entry.strip())
+
+    entriesTuple = tuple(cleanedEntries)
+    countLabel = f"{len(entriesTuple)} {'entry' if len(entriesTuple) == 1 else 'entries'}"
+
+    if dryRun:
+        _emit(onMessage, f"Dry run: would append {countLabel} to Unreleased in {relDisplay}:\n")
+        _emit(onMessage, updatedContent.rstrip("\n"))
+        return ChangelogAppendResult(
+            path=loaded.relPath,
+            entries=entriesTuple,
+            content=updatedContent,
+            dryRun=True,
+        )
+
+    loaded.fullPath.write_text(updatedContent, encoding="utf-8")
+    _emit(onMessage, f"Updated {relDisplay}: appended {countLabel} to Unreleased.")
+    return ChangelogAppendResult(
+        path=loaded.relPath,
+        entries=entriesTuple,
         content=updatedContent,
         dryRun=False,
     )
