@@ -4,6 +4,10 @@ A typed Python 3.12+ CLI tool for releasing Python packages to PyPI, configured 
 
 ## What it does
 
+### `tablish release BUMP` 
+
+Publishes your project to PyPi, ensuring your repo is in the correct state beforehand:
+
 1. Verifies you are at the root of the expected git repository with a clean working tree.
 2. Reads and bumps your version (`[project].version` in `pyproject.toml`, or a plain-text semver file) via `break`/`major`, `feature`/`minor`, `bugfix`/`patch`, an explicit `MAJOR.MINOR.PATCH` / `vMAJOR.MINOR.PATCH` version, or a tag matching `tag-format`, and keeps the root package version in `uv.lock` in sync when present.
 3. If a `CHANGELOG.md` (or configured `changelog-file`) exists, verifies that it contains a non-empty `##` section for the target version (erroring on real releases, warning on `--dry-run` / `--test`; bypass with `--skip-changelog`).
@@ -12,6 +16,27 @@ A typed Python 3.12+ CLI tool for releasing Python packages to PyPI, configured 
 6. Builds sdist and wheel (`uv build` for `uv`/`uv_build` projects, or `build` for traditional setuptools projects) and validates them with `twine check`.
 7. Uploads to PyPI (or `test.pypi.org` with `--test`) using a token from `secrets.json` or `TWINE_PASSWORD`.
 8. Commits the updated version file(s) (including `uv.lock` when present), creates an annotated git tag, and pushes with `--follow-tags`.
+
+### `tablish resume`
+
+If the last `tablish release` was interrupted for whatever reason, this resumes from where it left off. Should intelligently handle a release interrupted at any point.
+
+### `tablish info`
+
+Shows all the related information that `tablish` extracts from your repo and will use, flagging anything that will prevent `tablish release` from succeeding.
+
+### `tablish changelog`
+
+A bunch of commands related to your `CHANGELOG.md` file. By default, prints out your top-most CHANGELOG section (usually "Unreleased").
+
+* `--init` creates an initial `CHANGELOG.md` file, populating it from your existing git tags + commit messages, if present.
+* `--extract` prints a particular CHANGELOG section; you can use `--unreleased`, `--latest`, or `--target=SYMVER` to pull out a particular section.
+* `--append=MESSAGE` adds a new bulleted-list entry to your Unreleased section. You can pass it multiple times to add multiple entries in one call.
+* `--release=BUMP` promotes your Unreleased sectiond into a properly-tagged release section, according to what the given BUMP would do.
+
+### `tablish github-workflow`
+
+Creates a release workflow file for GitHub, which will automatically create a GitHub release whenever you push a properly-formatted tag (which `tablish release` automatically makes).
 
 ## Installation
 
@@ -29,7 +54,7 @@ uv tool install --editable /path/to/tablish
 
 Requires Python 3.12+.
 
-## Usage
+## Full Usage Notes
 
 Run `tablish` from your project's root directory (or pass `-C PATH`):
 
