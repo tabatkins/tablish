@@ -16,6 +16,7 @@ from tablish import (
     PENDING_RELEASE_FILENAME,
     ReleaseError,
     ReleaseOptions,
+    Semver,
     bumpSemver,
     collectReleaseMetadata,
     createRelease,
@@ -198,13 +199,13 @@ def _readToolLog(logPath: Path) -> list[dict[str, object]]:
 
 def test_parse_and_bump_semver() -> None:
     """Parse valid semver strings, bump each component, and reject malformed versions."""
-    assert parseSemver("1.2.3\n") == (1, 2, 3)
-    assert bumpSemver((1, 2, 3), "bugfix") == "1.2.4"
-    assert bumpSemver((1, 2, 3), "patch") == "1.2.4"
-    assert bumpSemver((1, 2, 3), "feature") == "1.3.0"
-    assert bumpSemver((1, 2, 3), "minor") == "1.3.0"
-    assert bumpSemver((1, 2, 3), "break") == "2.0.0"
-    assert bumpSemver((1, 2, 3), "major") == "2.0.0"
+    assert parseSemver("1.2.3\n") == Semver(1, 2, 3)
+    assert bumpSemver(Semver(1, 2, 3), "bugfix") == "1.2.4"
+    assert bumpSemver(Semver(1, 2, 3), "patch") == "1.2.4"
+    assert bumpSemver(Semver(1, 2, 3), "feature") == "1.3.0"
+    assert bumpSemver(Semver(1, 2, 3), "minor") == "1.3.0"
+    assert bumpSemver(Semver(1, 2, 3), "break") == "2.0.0"
+    assert bumpSemver(Semver(1, 2, 3), "major") == "2.0.0"
 
     for bad in ("1.2", "1.2.3.4", "1.a.3", "-1.0.0"):
         with pytest.raises(ReleaseError):
@@ -240,11 +241,11 @@ def test_parse_args_modes() -> None:
     assert projectDir == Path("sub")
 
     opts2, projectDir2 = parseArgs(["release", "2.0.5"])
-    assert opts2 == ReleaseOptions(bump=None, version=(2, 0, 5), verbosePypi=False)
+    assert opts2 == ReleaseOptions(bump=None, version=Semver(2, 0, 5), verbosePypi=False)
     assert projectDir2 is None
 
     opts3, projectDir3 = parseArgs(["release", "--dry-run", "3.1.4"])
-    assert opts3 == ReleaseOptions(bump=None, version=(3, 1, 4), dryRun=True)
+    assert opts3 == ReleaseOptions(bump=None, version=Semver(3, 1, 4), dryRun=True)
     assert projectDir3 is None
 
     assert parseArgs(["-C", "sub", "release", "break"]) == (ReleaseOptions(bump="break"), Path("sub"))
@@ -550,7 +551,7 @@ def test_test_pypi_upload_rolls_back_and_skips_git(tmp_path: Path, monkeypatch: 
     )
     logPath = _installFakeTooling(monkeypatch, tmp_path)
 
-    result = createRelease(ReleaseOptions(version=(2, 0, 0), test=True), projectRoot=repo)
+    result = createRelease(ReleaseOptions(version=Semver(2, 0, 0), test=True), projectRoot=repo)
 
     assert result.newVersion == "2.0.0"
     assert result.test is True

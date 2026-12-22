@@ -62,6 +62,41 @@ class ReleaseError(Exception):
     """Expected, user-facing failure during release preflight or execution."""
 
 
+class ConfigSourceEntry(t.NamedTuple):
+    """Provenance pairing a config key name with its origin label."""
+
+    key: str
+    origin: str
+
+
+class _LintCommandConfig(t.NamedTuple):
+    """Parsed lint-command setting split into enabled flag and optional argv."""
+
+    enabled: bool
+    command: tuple[str, ...] | None
+
+
+class _ChangelogFileConfig(t.NamedTuple):
+    """Parsed changelog-file setting split into enabled flag and optional relative path."""
+
+    enabled: bool
+    path: Path | None
+
+
+class _InferredSemverFile(t.NamedTuple):
+    """Inferred semver file path and pyproject.toml provenance label."""
+
+    path: Path
+    origin: str
+
+
+class _ExtractedTablishTable(t.NamedTuple):
+    """Extracted [tool.tablish] mapping and presence flag."""
+
+    table: dict[str, t.Any]
+    present: bool
+
+
 @dataclass(frozen=True, slots=True)
 class GeneratedFileConfig:
     """Configuration for an extra file generated and committed during release."""
@@ -99,8 +134,8 @@ class TablishConfig:
     hasTablishTable: bool = False
     hasTablishKdl: bool = False
     explicitKeys: frozenset[str] = frozenset()
-    explicitSources: tuple[tuple[str, str], ...] = ()
-    inferredSources: tuple[tuple[str, str], ...] = ()
+    explicitSources: tuple[ConfigSourceEntry, ...] = ()
+    inferredSources: tuple[ConfigSourceEntry, ...] = ()
 
     def sourceOf(self, key: str) -> t.ConfigSource:
         """Return whether a config key was explicitly set, inferred, or defaulted."""
@@ -112,11 +147,11 @@ class TablishConfig:
 
     def explicitOrigin(self, key: str) -> str | None:
         """Return the config file origin ('tablish.kdl' or 'pyproject.toml') for an explicit key."""
-        return next((origin for explicitKey, origin in self.explicitSources if explicitKey == key), None)
+        return next((entry.origin for entry in self.explicitSources if entry.key == key), None)
 
     def inferredOrigin(self, key: str) -> str | None:
         """Return the pyproject.toml origin string for an inferred config key, if any."""
-        return next((origin for inferredKey, origin in self.inferredSources if inferredKey == key), None)
+        return next((entry.origin for entry in self.inferredSources if entry.key == key), None)
 
     def originOf(self, key: str) -> str | None:
         """Return the explicit or inferred origin label for key, if any."""
@@ -212,34 +247,34 @@ def _validateVersionTemplate(template: str, keyLabel: str) -> str:
     return template
 
 
-def _parseLintCommand(raw: object, keyLabel: str) -> tuple[bool, tuple[str, ...] | None]:
-    """Parse lint-command into (lintEnabled, lintCommand)."""
+def _parseLintCommand(raw: object, keyLabel: str) -> _LintCommandConfig:
+    """Parse lint-command into _LintCommandConfig(enabled, command)."""
     if raw is False:
-        return (False, None)
+        return _LintCommandConfig(enabled=False, command=None)
     if raw is True:
-        return (True, None)
+        return _LintCommandConfig(enabled=True, command=None)
     if isinstance(raw, str):
         if not raw.strip():
-            return (False, None)
-        return (True, _parseCommand(raw, keyLabel))
+            return _LintCommandConfig(enabled=False, command=None)
+        return _LintCommandConfig(enabled=True, command=_parseCommand(raw, keyLabel))
     if isinstance(raw, list):
         if not raw:
-            return (False, None)
-        return (True, _parseStringList(raw, keyLabel, allowEmpty=False))
+            return _LintCommandConfig(enabled=False, command=None)
+        return _LintCommandConfig(enabled=True, command=_parseStringList(raw, keyLabel, allowEmpty=False))
     msg = f"{keyLabel} must be a command string, list of strings, or false."
     raise ReleaseError(msg)
 
 
-def _parseChangelogFile(raw: object, keyLabel: str) -> tuple[bool, Path | None]:
-    """Parse changelog-file into (changelogEnabled, explicitChangelogPath)."""
+def _parseChangelogFile(raw: object, keyLabel: str) -> _ChangelogFileConfig:
+    """Parse changelog-file into _ChangelogFileConfig(enabled, path)."""
     if raw is False:
-        return (False, None)
+        return _ChangelogFileConfig(enabled=False, path=None)
     if raw is True:
-        return (True, None)
+        return _ChangelogFileConfig(enabled=True, path=None)
     if isinstance(raw, str):
         if not raw.strip():
-            return (False, None)
-        return (True, _validateRelativePath(raw, keyLabel))
+            return _ChangelogFileConfig(enabled=False, path=None)
+        return _ChangelogFileConfig(enabled=True, path=_validateRelativePath(raw, keyLabel))
     msg = f"{keyLabel} must be a relative path string or false."
     raise ReleaseError(msg)
 
@@ -357,23 +392,23 @@ def _inferStaticPyprojectVersion(pyprojectData: t.Mapping[str, t.Any]) -> bool:
     return isinstance(rawVersion, str) and bool(rawVersion.strip())
 
 
-def _inferSemverFile(pyprojectData: t.Mapping[str, t.Any]) -> tuple[Path, str] | None:
+def _inferSemverFile(pyprojectData: t.Mapping[str, t.Any]) -> _InferredSemverFile | None:
     """Infer the version file and origin from [project].version or setuptools dynamic version."""
     if _inferStaticPyprojectVersion(pyprojectData):
-        return (Path(_PYPROJECT_FILENAME), "[project].version")
+        return _InferredSemverFile(path=Path(_PYPROJECT_FILENAME), origin="[project].version")
     versionSpec = _getNestedMapping(pyprojectData, "tool", "setuptools", "dynamic", "version")
     if versionSpec is None:
         return None
     fileSpec = versionSpec.get("file")
     label = "[tool.setuptools.dynamic].version.file"
     if isinstance(fileSpec, str) and fileSpec.strip():
-        return (_validateRelativePath(fileSpec, label), label)
+        return _InferredSemverFile(path=_validateRelativePath(fileSpec, label), origin=label)
     if isinstance(fileSpec, list) and len(fileSpec) == 1 and isinstance(fileSpec[0], str):
-        return (_validateRelativePath(fileSpec[0], label), label)
+        return _InferredSemverFile(path=_validateRelativePath(fileSpec[0], label), origin=label)
     return None
 
 
-def _extractPyprojectTablishTable(pyprojectData: t.Mapping[str, t.Any]) -> tuple[dict[str, t.Any], bool]:
+def _extractPyprojectTablishTable(pyprojectData: t.Mapping[str, t.Any]) -> _ExtractedTablishTable:
     """Validate and extract the optional [tool.tablish] table from pyproject.toml data."""
     toolTable = pyprojectData.get("tool")
     if toolTable is not None and not isinstance(toolTable, t.Mapping):
@@ -382,7 +417,7 @@ def _extractPyprojectTablishTable(pyprojectData: t.Mapping[str, t.Any]) -> tuple
 
     rawTablish = toolTable.get("tablish") if isinstance(toolTable, t.Mapping) else None
     if rawTablish is None:
-        return ({}, False)
+        return _ExtractedTablishTable(table={}, present=False)
     if not isinstance(rawTablish, t.Mapping):
         msg = "Invalid pyproject.toml: [tool.tablish] must be a table."
         raise ReleaseError(msg)
@@ -392,7 +427,7 @@ def _extractPyprojectTablishTable(pyprojectData: t.Mapping[str, t.Any]) -> tuple
     if unknownKeys:
         msg = f"Unknown key(s) in [tool.tablish]: {', '.join(unknownKeys)}"
         raise ReleaseError(msg)
-    return (table, True)
+    return _ExtractedTablishTable(table=table, present=True)
 
 
 # ---------------------------------------------------------------------------
@@ -605,7 +640,7 @@ def parseConfigData(
         tablishTable[key] = value
         keyOrigins[key] = TABLISH_KDL_FILENAME
 
-    inferredSources: list[tuple[str, str]] = []
+    inferredSources: list[ConfigSourceEntry] = []
 
     def _label(key: str) -> str:
         return _keyLabel(key, keyOrigins.get(key, _PYPROJECT_FILENAME))
@@ -628,7 +663,7 @@ def parseConfigData(
     else:
         projectName = _inferProjectName(pyprojectMap)
         if projectName is not None:
-            inferredSources.append(("project-name", "[project].name"))
+            inferredSources.append(ConfigSourceEntry("project-name", "[project].name"))
 
     if "semver-file" in tablishTable:
         semverLabel = _label("semver-file")
@@ -636,8 +671,8 @@ def parseConfigData(
     else:
         inferredSemver = _inferSemverFile(pyprojectMap)
         if inferredSemver is not None:
-            semverFile, semverOrigin = inferredSemver
-            inferredSources.append(("semver-file", semverOrigin))
+            semverFile = inferredSemver.path
+            inferredSources.append(ConfigSourceEntry("semver-file", inferredSemver.origin))
         else:
             semverFile = Path(DEFAULT_SEMVER_FILE)
 
@@ -655,31 +690,31 @@ def parseConfigData(
         buildTool = _parseBuildTool(tablishTable["build-tool"], _label("build-tool"))
     elif buildBackend == "uv_build":
         buildTool = "uv"
-        inferredSources.append(("build-tool", "[build-system].build-backend"))
+        inferredSources.append(ConfigSourceEntry("build-tool", "[build-system].build-backend"))
     elif _getNestedMapping(pyprojectMap, "tool", "uv") is not None:
         buildTool = "uv"
-        inferredSources.append(("build-tool", "[tool.uv]"))
+        inferredSources.append(ConfigSourceEntry("build-tool", "[tool.uv]"))
     else:
         buildTool = DEFAULT_BUILD_TOOL
 
     if "lint-command" in tablishTable:
-        lintEnabled, lintCommand = _parseLintCommand(tablishTable["lint-command"], _label("lint-command"))
+        lintConfig = _parseLintCommand(tablishTable["lint-command"], _label("lint-command"))
     else:
-        lintEnabled, lintCommand = (True, None)
+        lintConfig = _LintCommandConfig(enabled=True, command=None)
 
     if "changelog-file" in tablishTable:
-        changelogEnabled, changelogFile = _parseChangelogFile(
+        changelogConfig = _parseChangelogFile(
             tablishTable["changelog-file"],
             _label("changelog-file"),
         )
     else:
-        changelogEnabled, changelogFile = (True, None)
+        changelogConfig = _ChangelogFileConfig(enabled=True, path=None)
 
     if "check-manifest" in tablishTable:
         checkManifest = _parseBool(tablishTable["check-manifest"], _label("check-manifest"))
     elif buildBackend is not None and not _isSetuptoolsBackend(buildBackend):
         checkManifest = False
-        inferredSources.append(("check-manifest", "[build-system].build-backend"))
+        inferredSources.append(ConfigSourceEntry("check-manifest", "[build-system].build-backend"))
     else:
         checkManifest = True
 
@@ -705,10 +740,10 @@ def parseConfigData(
         testPypiUrl=_nonEmptyStr("test-pypi-url", DEFAULT_TEST_PYPI_URL),
         buildDirs=buildDirs,
         buildTool=buildTool,
-        lintEnabled=lintEnabled,
-        lintCommand=lintCommand,
-        changelogEnabled=changelogEnabled,
-        changelogFile=changelogFile,
+        lintEnabled=lintConfig.enabled,
+        lintCommand=lintConfig.command,
+        changelogEnabled=changelogConfig.enabled,
+        changelogFile=changelogConfig.path,
         checkManifest=checkManifest,
         checkManifestArgs=checkManifestArgs,
         tag=_bool("tag", default=True),
@@ -720,7 +755,7 @@ def parseConfigData(
         hasTablishTable=hasTablishTable,
         hasTablishKdl=hasTablishKdl,
         explicitKeys=frozenset(tablishTable),
-        explicitSources=tuple(sorted(keyOrigins.items())),
+        explicitSources=tuple(ConfigSourceEntry(key, origin) for key, origin in sorted(keyOrigins.items())),
         inferredSources=tuple(inferredSources),
     )
 

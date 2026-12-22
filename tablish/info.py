@@ -33,6 +33,27 @@ class ReleaseMetadata:
     items: tuple[MetadataItem, ...]
 
 
+class _SecretsStatus(t.NamedTuple):
+    """Display text and optional health status for the configured secrets file."""
+
+    display: str
+    status: t.MetadataStatus | None
+
+
+class _ProjectMetadataResult(t.NamedTuple):
+    """Collected Project metadata items and git project-root validity flag."""
+
+    items: list[MetadataItem]
+    isValidRepo: bool
+
+
+class _ToolCheck(t.NamedTuple):
+    """Availability status of a single release tool for `tablish info`."""
+
+    name: str
+    available: bool
+
+
 def _configItem(
     config: TablishConfig,
     section: str,
@@ -64,7 +85,7 @@ def _describeCurrentVersion(root: Path, semverFile: Path) -> MetadataItem:
     isPyproject = versionMod.isPyprojectVersionFile(semverFile)
     try:
         rawVersion = versionMod.readVersionFromFile(semverPath, isPyproject=isPyproject)
-        major, minor, patch = release.parseSemver(rawVersion)
+        major, minor, patch = versionMod.parseSemver(rawVersion)
     except ReleaseError as exc:
         if isPyproject:
             return MetadataItem(
@@ -114,22 +135,22 @@ def _describeSecretsFile(
     secretsPath: Path,
     *,
     isValidRepo: bool,
-) -> tuple[str, t.MetadataStatus | None]:
-    """Return (displayText, status) describing secrets file presence and gitignore safety."""
+) -> _SecretsStatus:
+    """Return _SecretsStatus(display, status) describing secrets file presence and gitignore safety."""
     displayBase = str(configuredPath)
     if not secretsPath.is_file():
-        return (f"{displayBase} (not found)", None)
+        return _SecretsStatus(display=f"{displayBase} (not found)", status=None)
 
     relSecrets = git.normalizeInRepoPath(root, secretsPath)
     if relSecrets is None:
-        return (f"{displayBase} (exists, outside repo)", "ok")
+        return _SecretsStatus(display=f"{displayBase} (exists, outside repo)", status="ok")
     if not isValidRepo:
-        return (f"{displayBase} (exists, in repo)", None)
+        return _SecretsStatus(display=f"{displayBase} (exists, in repo)", status=None)
     if git.isGitTracked(root, relSecrets):
-        return (f"{displayBase} (TRACKED BY GIT!)", "error")
+        return _SecretsStatus(display=f"{displayBase} (TRACKED BY GIT!)", status="error")
     if git.isGitIgnored(root, secretsPath):
-        return (f"{displayBase} (exists, gitignored)", "ok")
-    return (f"{displayBase} (NOT gitignored!)", "error")
+        return _SecretsStatus(display=f"{displayBase} (exists, gitignored)", status="ok")
+    return _SecretsStatus(display=f"{displayBase} (NOT gitignored!)", status="error")
 
 
 def _collectProjectMetadata(
@@ -137,7 +158,7 @@ def _collectProjectMetadata(
     config: TablishConfig,
     *,
     explicitRoot: bool,
-) -> tuple[list[MetadataItem], bool]:
+) -> _ProjectMetadataResult:
     """Collect the 'Project' metadata section and report whether root is a valid git project root."""
     items: list[MetadataItem] = []
 
@@ -202,7 +223,7 @@ def _collectProjectMetadata(
 
     isValidRepo = git.inProjectRoot(root, config.projectName)
     items.append(_describeGitRepo(root, config.projectName, isValidRepo=isValidRepo))
-    return (items, isValidRepo)
+    return _ProjectMetadataResult(items=items, isValidRepo=isValidRepo)
 
 
 def _collectPypiMetadata(
@@ -286,14 +307,19 @@ def _collectChecksMetadata(
 
     runLint = not opts.skipLint and config.lintEnabled
     needCheckManifest = not runLint and config.checkManifest
-    toolChecks: list[tuple[str, bool]] = [
-        (buildToolName, buildCmd is not None),
-        ("twine", release.findToolCommand("twine", "twine") is not None),
+    toolChecks: list[_ToolCheck] = [
+        _ToolCheck(name=buildToolName, available=buildCmd is not None),
+        _ToolCheck(name="twine", available=release.findToolCommand("twine", "twine") is not None),
     ]
     if needCheckManifest:
-        toolChecks.append(("check-manifest", release.findToolCommand("check_manifest", "check-manifest") is not None))
-    toolsSummary = ", ".join(f"{name}: {'ok' if found else 'MISSING'}" for name, found in toolChecks)
-    toolsStatus: t.MetadataStatus = "ok" if all(found for _, found in toolChecks) else "error"
+        toolChecks.append(
+            _ToolCheck(
+                name="check-manifest",
+                available=release.findToolCommand("check_manifest", "check-manifest") is not None,
+            ),
+        )
+    toolsSummary = ", ".join(f"{check.name}: {'ok' if check.available else 'MISSING'}" for check in toolChecks)
+    toolsStatus: t.MetadataStatus = "ok" if all(check.available for check in toolChecks) else "error"
     items.append(MetadataItem(section, "tools", toolsSummary, "derived", status=toolsStatus))
     return items
 

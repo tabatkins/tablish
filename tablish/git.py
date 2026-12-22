@@ -11,6 +11,13 @@ from . import t
 from .config import ReleaseError
 
 
+class GitTag(t.NamedTuple):
+    """A local git tag name and its short ISO creator date."""
+
+    name: str
+    date: str
+
+
 def _runGit(projectRoot: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
     """Run a read-only git command inside projectRoot and capture its output."""
     return subprocess.run(
@@ -119,21 +126,21 @@ def gitCommitHash(projectRoot: Path, rev: str) -> str | None:
     return sha if sha else None
 
 
-def listGitTags(projectRoot: Path) -> list[tuple[str, str]]:
-    """Return (tagName, isoDate) pairs for all local git tags in projectRoot."""
+def listGitTags(projectRoot: Path) -> list[GitTag]:
+    """Return GitTag(name, date) entries for all local git tags in projectRoot."""
     try:
         result = _runGit(projectRoot, "tag", "-l", "--format=%(refname:short)\t%(creatordate:short)")
     except OSError:
         return []
     if result.returncode != 0:
         return []
-    tags: list[tuple[str, str]] = []
+    tags: list[GitTag] = []
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
         name, _, date = line.partition("\t")
         if name.strip():
-            tags.append((name.strip(), date.strip()))
+            tags.append(GitTag(name=name.strip(), date=date.strip()))
     return tags
 
 

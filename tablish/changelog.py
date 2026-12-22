@@ -66,6 +66,22 @@ class ChangelogResult:
     overwritten: bool
 
 
+class GitChangelogEntries(t.NamedTuple):
+    """Release sections and unreleased commit subjects collected from git history."""
+
+    releases: tuple[ChangelogReleaseEntry, ...]
+    unreleased: tuple[str, ...]
+
+
+class _MatchedVersionTag(t.NamedTuple):
+    """A git tag matched against tag-format with its parsed semver and creator date."""
+
+    semver: t.Semver
+    version: str
+    tagName: str
+    date: str
+
+
 def _emit(onMessage: t.MessageCallback | None, message: str) -> None:
     """Forward a status message to the optional output callback."""
     if onMessage is not None:
@@ -363,39 +379,48 @@ def collectGitChangelogEntries(
     *,
     tagFormat: str = DEFAULT_TAG_FORMAT,
     commitMessage: str = DEFAULT_COMMIT_MESSAGE,
-) -> tuple[tuple[ChangelogReleaseEntry, ...], tuple[str, ...]]:
+) -> GitChangelogEntries:
     """Collect version sections and unreleased commit subjects from git tags and history."""
     tagRegex = re.compile(versionMod.tagFormatToRegex(tagFormat))
-    matchedTags: list[tuple[t.Semver, str, str, str]] = []
-    for tagName, tagDate in git.listGitTags(projectRoot):
-        match = tagRegex.fullmatch(tagName)
+    matchedTags: list[_MatchedVersionTag] = []
+    for gitTag in git.listGitTags(projectRoot):
+        match = tagRegex.fullmatch(gitTag.name)
         if match is None:
             continue
         versionStr = match.groupdict().get("version")
         if not versionStr:
             continue
-        matchedTags.append((versionMod.parseSemver(versionStr), versionStr, tagName, tagDate))
+        matchedTags.append(
+            _MatchedVersionTag(
+                semver=versionMod.parseSemver(versionStr),
+                version=versionStr,
+                tagName=gitTag.name,
+                date=gitTag.date,
+            ),
+        )
 
-    matchedTags.sort(key=lambda item: item[0], reverse=True)
+    matchedTags.sort(key=lambda item: item.semver, reverse=True)
     if not matchedTags:
-        return ((), ())
+        return GitChangelogEntries(releases=(), unreleased=())
 
     releases: list[ChangelogReleaseEntry] = []
-    for idx, (_, versionStr, tagName, tagDate) in enumerate(matchedTags):
-        revRange = f"{matchedTags[idx + 1][2]}..{tagName}" if idx + 1 < len(matchedTags) else tagName
+    for idx, tagInfo in enumerate(matchedTags):
+        revRange = (
+            f"{matchedTags[idx + 1].tagName}..{tagInfo.tagName}" if idx + 1 < len(matchedTags) else tagInfo.tagName
+        )
         subjects = git.listCommitSubjects(projectRoot, revRange, includeMerges=False)
         if not subjects:
             subjects = git.listCommitSubjects(projectRoot, revRange, includeMerges=True)
-        bumpSubject = commitMessage.format(version=versionStr)
+        bumpSubject = commitMessage.format(version=tagInfo.version)
         nonBump = [subj for subj in subjects if subj != bumpSubject]
-        entries = tuple(nonBump if nonBump else subjects) if subjects else (f"Release {versionStr}.",)
-        releases.append(ChangelogReleaseEntry(version=versionStr, date=tagDate, entries=entries))
+        entries = tuple(nonBump if nonBump else subjects) if subjects else (f"Release {tagInfo.version}.",)
+        releases.append(ChangelogReleaseEntry(version=tagInfo.version, date=tagInfo.date, entries=entries))
 
-    latestTag = matchedTags[0][2]
+    latestTag = matchedTags[0].tagName
     unreleased = git.listCommitSubjects(projectRoot, f"{latestTag}..HEAD", includeMerges=False)
     if not unreleased:
         unreleased = git.listCommitSubjects(projectRoot, f"{latestTag}..HEAD", includeMerges=True)
-    return (tuple(releases), tuple(unreleased))
+    return GitChangelogEntries(releases=tuple(releases), unreleased=tuple(unreleased))
 
 
 def renderStarterChangelog(

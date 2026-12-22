@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, NamedTuple, Protocol
 
 type BuildTool = Literal["auto", "uv", "build"]
 type BumpType = Literal["break", "feature", "bugfix", "major", "minor", "patch"]
@@ -11,8 +11,15 @@ type ConfigSource = Literal["explicit", "inferred", "default"]
 type MetadataSource = Literal["explicit", "inferred", "default", "cli", "derived"]
 type MetadataStatus = Literal["ok", "warning", "error"]
 type ResumeStage = Literal["upload", "git"]
-type Semver = tuple[int, int, int]
 type MessageCallback = Callable[[str], None]
+
+
+class Semver(NamedTuple):
+    """Parsed MAJOR.MINOR.PATCH semantic version."""
+
+    major: int
+    minor: int
+    patch: int
 
 
 class SupportsIsatty(Protocol):
@@ -34,6 +41,7 @@ __all__ = [
     "MessageCallback",
     "MetadataSource",
     "MetadataStatus",
+    "NamedTuple",
     "Protocol",
     "ResumeStage",
     "Semver",

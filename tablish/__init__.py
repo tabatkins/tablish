@@ -6,6 +6,7 @@ from .changelog import (
     ChangelogReleaseEntry as ChangelogReleaseEntry,
     ChangelogResult as ChangelogResult,
     ChangelogSection as ChangelogSection,
+    GitChangelogEntries as GitChangelogEntries,
     buildVersionHeadingPattern as buildVersionHeadingPattern,
     collectGitChangelogEntries as collectGitChangelogEntries,
     createStarterChangelog as createStarterChangelog,
@@ -18,6 +19,7 @@ from .changelog import (
     verifyChangelogEntry as verifyChangelogEntry,
 )
 from .cli import (
+    ParsedArgs as ParsedArgs,
     formatReleaseMetadata as formatReleaseMetadata,
     main as main,
     parseArgs as parseArgs,
@@ -37,6 +39,7 @@ from .config import (
     DEFAULT_TEST_PYPI_SECRET_KEY as DEFAULT_TEST_PYPI_SECRET_KEY,
     DEFAULT_TEST_PYPI_URL as DEFAULT_TEST_PYPI_URL,
     TABLISH_KDL_FILENAME as TABLISH_KDL_FILENAME,
+    ConfigSourceEntry as ConfigSourceEntry,
     GeneratedFileConfig as GeneratedFileConfig,
     ReleaseError as ReleaseError,
     TablishConfig as TablishConfig,
@@ -44,6 +47,7 @@ from .config import (
     parseConfigData as parseConfigData,
 )
 from .git import (
+    GitTag as GitTag,
     ensureSecretsGitIgnored as ensureSecretsGitIgnored,
     getDirtyFiles as getDirtyFiles,
     gitTagExists as gitTagExists,
@@ -61,6 +65,9 @@ from .pending import (
     loadPendingRelease as loadPendingRelease,
 )
 from .release import (
+    AuthTokenStatus as AuthTokenStatus,
+    BuildToolCommand as BuildToolCommand,
+    PyPiToken as PyPiToken,
     ReleaseOptions as ReleaseOptions,
     ReleaseResult as ReleaseResult,
     bumpSemver as bumpSemver,
@@ -75,7 +82,10 @@ from .release import (
     resumeRelease as resumeRelease,
     runCommand as runCommand,
 )
+from .t import Semver as Semver
 from .version import (
+    TagFormatSegment as TagFormatSegment,
+    UvLockRootPackage as UvLockRootPackage,
     findUvLockRootPackage as findUvLockRootPackage,
     getPackageVersion as getPackageVersion,
     isPyprojectVersionFile as isPyprojectVersionFile,
@@ -114,17 +124,27 @@ __all__ = [
     "DEFAULT_TEST_PYPI_URL",
     "PENDING_RELEASE_FILENAME",
     "TABLISH_KDL_FILENAME",
+    "AuthTokenStatus",
+    "BuildToolCommand",
     "ChangelogReleaseEntry",
     "ChangelogResult",
     "ChangelogSection",
+    "ConfigSourceEntry",
     "GeneratedFileConfig",
+    "GitChangelogEntries",
+    "GitTag",
     "MetadataItem",
+    "ParsedArgs",
     "PendingRelease",
+    "PyPiToken",
     "ReleaseError",
     "ReleaseMetadata",
     "ReleaseOptions",
     "ReleaseResult",
+    "Semver",
     "TablishConfig",
+    "TagFormatSegment",
+    "UvLockRootPackage",
     "WorkflowResult",
     "buildVersionHeadingPattern",
     "bumpSemver",

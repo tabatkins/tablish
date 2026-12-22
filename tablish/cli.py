@@ -38,16 +38,38 @@ _ANSI_MAGENTA_BOLD: t.Final[str] = "\033[1;35m"
 _ANSI_CYAN: t.Final[str] = "\033[36m"
 _ANSI_CYAN_BOLD: t.Final[str] = "\033[1;36m"
 
-_SOURCE_BADGE_STYLES: t.Final[dict[t.MetadataSource, tuple[str, str]]] = {
-    "explicit": ("explicit", _ANSI_GREEN_BOLD),
-    "cli": ("cli", _ANSI_MAGENTA_BOLD),
-    "inferred": ("default", _ANSI_CYAN),
-    "default": ("default", _ANSI_DIM),
+
+class _BadgeStyle(t.NamedTuple):
+    """Formatted badge text and ANSI color escape code."""
+
+    text: str
+    color: str
+
+
+class _ParsedCliTarget(t.NamedTuple):
+    """Parsed CLI release target split into bump type or explicit semver."""
+
+    bump: t.BumpType | None
+    version: t.Semver | None
+
+
+class ParsedArgs(t.NamedTuple):
+    """Parsed CLI release options and optional target project directory."""
+
+    options: ReleaseOptions
+    projectDir: Path | None
+
+
+_SOURCE_BADGE_STYLES: t.Final[dict[t.MetadataSource, _BadgeStyle]] = {
+    "explicit": _BadgeStyle("explicit", _ANSI_GREEN_BOLD),
+    "cli": _BadgeStyle("cli", _ANSI_MAGENTA_BOLD),
+    "inferred": _BadgeStyle("default", _ANSI_CYAN),
+    "default": _BadgeStyle("default", _ANSI_DIM),
 }
-_STATUS_BADGE_STYLES: t.Final[dict[t.MetadataStatus, tuple[str, str]]] = {
-    "error": ("error", _ANSI_RED_BOLD),
-    "warning": ("warning", _ANSI_YELLOW),
-    "ok": ("ok", _ANSI_GREEN),
+_STATUS_BADGE_STYLES: t.Final[dict[t.MetadataStatus, _BadgeStyle]] = {
+    "error": _BadgeStyle("error", _ANSI_RED_BOLD),
+    "warning": _BadgeStyle("warning", _ANSI_YELLOW),
+    "ok": _BadgeStyle("ok", _ANSI_GREEN),
 }
 
 
@@ -89,18 +111,17 @@ def _badgeLabel(kind: str, detail: str | None) -> str:
     return f"[{kind}: {detail}]" if detail else f"[{kind}]"
 
 
-def _formatBadge(item: MetadataItem) -> tuple[str, str]:
-    """Return (plainBadgeText, ansiColorCode) for a metadata item's provenance or status."""
+def _formatBadge(item: MetadataItem) -> _BadgeStyle:
+    """Return _BadgeStyle(text, color) for a metadata item's provenance or status."""
     sourceStyle = _SOURCE_BADGE_STYLES.get(item.source)
     if sourceStyle is not None:
-        kind, color = sourceStyle
-        return (_badgeLabel(kind, item.sourceDetail), color)
+        return _BadgeStyle(_badgeLabel(sourceStyle.text, item.sourceDetail), sourceStyle.color)
     if item.status is not None:
-        kind, color = _STATUS_BADGE_STYLES[item.status]
-        return (_badgeLabel(kind, item.sourceDetail), color)
+        statusStyle = _STATUS_BADGE_STYLES[item.status]
+        return _BadgeStyle(_badgeLabel(statusStyle.text, item.sourceDetail), statusStyle.color)
     if item.sourceDetail:
-        return (f"[{item.sourceDetail}]", _ANSI_CYAN)
-    return ("", "")
+        return _BadgeStyle(f"[{item.sourceDetail}]", _ANSI_CYAN)
+    return _BadgeStyle("", "")
 
 
 def formatReleaseMetadata(metadata: ReleaseMetadata, *, useColor: bool = False) -> str:
@@ -142,12 +163,12 @@ def formatReleaseMetadata(metadata: ReleaseMetadata, *, useColor: bool = False) 
     return "\n".join(lines)
 
 
-def _parseReleaseTarget(rawTarget: str) -> tuple[t.BumpType | None, t.Semver | None]:
-    """Parse a release target string into (bumpType, explicitSemver) for argparse."""
+def _parseReleaseTarget(rawTarget: str) -> _ParsedCliTarget:
+    """Parse a release target string into _ParsedCliTarget(bump, version) for argparse."""
     if rawTarget in _BUMP_TYPES:
-        return (_BUMP_TYPES[rawTarget], None)
+        return _ParsedCliTarget(bump=_BUMP_TYPES[rawTarget], version=None)
     try:
-        return (None, parseSemver(rawTarget))
+        return _ParsedCliTarget(bump=None, version=parseSemver(rawTarget))
     except ReleaseError as exc:
         msg = (
             f"invalid release target {rawTarget!r}: expected 'break'/'major', "
@@ -369,8 +390,8 @@ def _buildArgParser() -> argparse.ArgumentParser:
     return parser
 
 
-def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path | None]:
-    """Parse CLI arguments into ReleaseOptions and an optional project directory."""
+def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
+    """Parse CLI arguments into ParsedArgs(options, projectDir)."""
     parser = _buildArgParser()
     args = parser.parse_args(argv)
     projectDir: Path | None = getattr(args, "project_dir", None)
@@ -379,8 +400,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
         bump: t.BumpType | None
         explicitVersion: t.Semver | None
         bump, explicitVersion = args.target
-        return (
-            ReleaseOptions(
+        return ParsedArgs(
+            options=ReleaseOptions(
                 bump=bump,
                 version=explicitVersion,
                 test=bool(args.test),
@@ -390,11 +411,11 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
                 noTag=bool(args.no_tag),
                 verbosePypi=bool(args.verbose_pypi),
             ),
-            projectDir,
+            projectDir=projectDir,
         )
     if args.command == "info":
-        return (
-            ReleaseOptions(
+        return ParsedArgs(
+            options=ReleaseOptions(
                 info=True,
                 test=bool(args.test),
                 skipLint=bool(args.skip_lint),
@@ -402,28 +423,28 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
                 noTag=bool(args.no_tag),
                 verbosePypi=bool(args.verbose_pypi),
             ),
-            projectDir,
+            projectDir=projectDir,
         )
     if args.command == "resume":
-        return (
-            ReleaseOptions(
+        return ParsedArgs(
+            options=ReleaseOptions(
                 resume=True,
                 dryRun=bool(args.dry_run),
                 noTag=bool(args.no_tag),
                 verbosePypi=bool(args.verbose_pypi),
             ),
-            projectDir,
+            projectDir=projectDir,
         )
     if args.command == "github-workflow":
         workflowFilename: str | None = args.filename
-        return (
-            ReleaseOptions(
+        return ParsedArgs(
+            options=ReleaseOptions(
                 githubWorkflow=True,
                 workflowFilename=workflowFilename,
                 dryRun=bool(args.dry_run),
                 force=bool(args.force),
             ),
-            projectDir,
+            projectDir=projectDir,
         )
     assert args.command == "changelog"
     isExtract = bool(args.extract)
@@ -435,8 +456,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
         if invalidExtractFlags:
             parser.error(f"cannot combine --extract with {', '.join(invalidExtractFlags)}.")
     changelogFilename: str | None = args.filename
-    return (
-        ReleaseOptions(
+    return ParsedArgs(
+        options=ReleaseOptions(
             changelog=True,
             changelogFilename=changelogFilename,
             extractChangelog=isExtract,
@@ -444,7 +465,7 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
             dryRun=bool(args.dry_run),
             force=bool(args.force),
         ),
-        projectDir,
+        projectDir=projectDir,
     )
 
 

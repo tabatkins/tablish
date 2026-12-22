@@ -30,6 +30,20 @@ _ROOT_SOURCE_RE: t.Final[re.Pattern[str]] = re.compile(
 )
 
 
+class TagFormatSegment(t.NamedTuple):
+    """A literal text segment and optional placeholder name parsed from a tag-format template."""
+
+    literal: str
+    fieldName: str | None
+
+
+class UvLockRootPackage(t.NamedTuple):
+    """Name and version of the root '.' package entry in uv.lock."""
+
+    name: str
+    version: str
+
+
 def parseSemver(s: str) -> t.Semver:
     """Parse a MAJOR.MINOR.PATCH version string into a 3-tuple of ints."""
     parts = s.strip().split(".")
@@ -44,7 +58,7 @@ def parseSemver(s: str) -> t.Semver:
     if major < 0 or minor < 0 or patch < 0:
         msg = f"Invalid semver '{s.strip()}': version components must be non-negative."
         raise ReleaseError(msg)
-    return (major, minor, patch)
+    return t.Semver(major, minor, patch)
 
 
 def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
@@ -60,8 +74,8 @@ def bumpSemver(semver: t.Semver, bumpType: t.BumpType) -> str:
     raise ReleaseError(msg)
 
 
-def parseTagFormat(tagFormat: str) -> list[tuple[str, str | None]]:
-    """Validate a tablish tag-format template and return (literalText, fieldName) segments."""
+def parseTagFormat(tagFormat: str) -> list[TagFormatSegment]:
+    """Validate a tablish tag-format template and return TagFormatSegment entries."""
     if not tagFormat or not tagFormat.strip():
         msg = "tag-format must be a non-empty string."
         raise ReleaseError(msg)
@@ -75,7 +89,7 @@ def parseTagFormat(tagFormat: str) -> list[tuple[str, str | None]]:
         msg = f"Invalid tag-format template ({tagFormat!r}): {exc}"
         raise ReleaseError(msg) from exc
 
-    segments: list[tuple[str, str | None]] = []
+    segments: list[TagFormatSegment] = []
     for literalText, fieldName, formatSpec, conversion in parsed:
         if fieldName is not None:
             if fieldName != "version":
@@ -86,7 +100,7 @@ def parseTagFormat(tagFormat: str) -> list[tuple[str, str | None]]:
             if formatSpec or conversion not in (None, "s"):
                 msg = f"Unsupported format specifier in tag-format ({tagFormat!r}); use plain '{{version}}'."
                 raise ReleaseError(msg)
-        segments.append((literalText, fieldName))
+        segments.append(TagFormatSegment(literal=literalText, fieldName=fieldName))
     return segments
 
 
@@ -246,8 +260,8 @@ def renderUpdatedVersionContent(originalContent: str, newVersion: str, *, isPypr
     return newVersion
 
 
-def findUvLockRootPackage(lockContent: str) -> tuple[str, str] | None:
-    """Return (name, version) for the root '.' package in uv.lock, or None if not present."""
+def findUvLockRootPackage(lockContent: str) -> UvLockRootPackage | None:
+    """Return UvLockRootPackage(name, version) for the root '.' package in uv.lock, or None if not present."""
     try:
         parsed = tomllib.loads(lockContent)
     except tomllib.TOMLDecodeError as exc:
@@ -265,7 +279,7 @@ def findUvLockRootPackage(lockContent: str) -> tuple[str, str] | None:
             name = pkg.get("name")
             version = pkg.get("version")
             if isinstance(name, str) and isinstance(version, str):
-                return (name, version)
+                return UvLockRootPackage(name=name, version=version)
     return None
 
 

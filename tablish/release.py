@@ -82,6 +82,57 @@ class _ReleaseTools:
     checkManifestCmd: list[str] | None
 
 
+class PyPiToken(t.NamedTuple):
+    """Loaded PyPI API token and whether it came from TWINE_PASSWORD."""
+
+    token: str | None
+    fromEnv: bool
+
+
+class AuthTokenStatus(t.NamedTuple):
+    """Redacted authentication token summary and status for `tablish info`."""
+
+    summary: str
+    status: t.MetadataStatus
+
+
+class BuildToolCommand(t.NamedTuple):
+    """Resolved build frontend tool name and executable argv prefix."""
+
+    name: str
+    command: list[str] | None
+
+
+class _UploadResult(t.NamedTuple):
+    """Updated post-upload pending release state and files uploaded in this pass."""
+
+    pending: PendingRelease
+    uploadedFiles: list[Path]
+
+
+class _RenderedGeneratedFile(t.NamedTuple):
+    """A configured generated file with its resolved target path and rendered content."""
+
+    config: GeneratedFileConfig
+    targetPath: Path
+    content: str
+
+
+class _OriginalFileContent(t.NamedTuple):
+    """Saved pre-release file content (or None if the file did not exist) for rollback."""
+
+    path: Path
+    content: str | None
+
+
+class _PreparedResumeUpload(t.NamedTuple):
+    """Validated twine command and PyPI credentials for resuming an upload."""
+
+    twineCmd: list[str] | None
+    token: str | None
+    tokenFromEnv: bool
+
+
 # ---------------------------------------------------------------------------
 # Low-level utilities (semver, credentials, tools, build cleanup, subprocess)
 # ---------------------------------------------------------------------------
@@ -122,14 +173,14 @@ def loadPyPiToken(
     pypiSecretKey: str = DEFAULT_PYPI_SECRET_KEY,
     testPypiSecretKey: str = DEFAULT_TEST_PYPI_SECRET_KEY,
     onMessage: t.MessageCallback | None = None,
-) -> tuple[str | None, bool]:
+) -> PyPiToken:
     """Load a PyPI API token from the secrets JSON file or TWINE_PASSWORD."""
     secretKey = testPypiSecretKey if isTest else pypiSecretKey
     if secretsPath.is_file():
         rawData = _readSecretsFile(secretsPath)
         token = rawData.get(secretKey)
         if isinstance(token, str) and token.strip():
-            return (token.strip(), False)
+            return PyPiToken(token=token.strip(), fromEnv=False)
         if required:
             msg = (
                 f"Missing or empty '{secretKey}' in {secretsPath.name}.\n"
@@ -138,11 +189,11 @@ def loadPyPiToken(
             )
             raise ReleaseError(msg)
         _emit(onMessage, f"Warning: '{secretKey}' not found in {secretsPath.name} (required for actual upload).")
-        return (None, False)
+        return PyPiToken(token=None, fromEnv=False)
 
     envToken = os.environ.get("TWINE_PASSWORD", "").strip()
     if envToken:
-        return (envToken, True)
+        return PyPiToken(token=envToken, fromEnv=True)
 
     if required:
         msg = (
@@ -155,26 +206,29 @@ def loadPyPiToken(
         onMessage,
         f"Warning: {secretsPath.name} not found and TWINE_PASSWORD is not set (required for actual upload).",
     )
-    return (None, False)
+    return PyPiToken(token=None, fromEnv=False)
 
 
-def inspectAuthToken(secretsPath: Path, secretKey: str) -> tuple[str, t.MetadataStatus]:
+def inspectAuthToken(secretsPath: Path, secretKey: str) -> AuthTokenStatus:
     """Inspect PyPI token availability without exposing the token value."""
     if secretsPath.is_file():
         try:
             rawData = _readSecretsFile(secretsPath)
         except ReleaseError as exc:
-            return (str(exc), "error")
+            return AuthTokenStatus(summary=str(exc), status="error")
         token = rawData.get(secretKey)
         if isinstance(token, str) and token.strip():
-            return (f"found in {secretsPath.name} ({secretKey!r})", "ok")
-        return (f"missing {secretKey!r} in {secretsPath.name}", "warning")
+            return AuthTokenStatus(summary=f"found in {secretsPath.name} ({secretKey!r})", status="ok")
+        return AuthTokenStatus(summary=f"missing {secretKey!r} in {secretsPath.name}", status="warning")
 
     if os.environ.get("TWINE_PASSWORD", "").strip():
         username = os.environ.get("TWINE_USERNAME") or "__token__"
-        return (f"from TWINE_PASSWORD (user: {username})", "ok")
+        return AuthTokenStatus(summary=f"from TWINE_PASSWORD (user: {username})", status="ok")
 
-    return (f"missing ({secretsPath.name} not found, TWINE_PASSWORD unset)", "warning")
+    return AuthTokenStatus(
+        summary=f"missing ({secretsPath.name} not found, TWINE_PASSWORD unset)",
+        status="warning",
+    )
 
 
 def findToolCommand(moduleName: str, executableName: str) -> list[str] | None:
@@ -217,27 +271,27 @@ def findUvCommand() -> list[str] | None:
     return None
 
 
-def resolveBuildToolCommand(config: TablishConfig, projectRoot: Path) -> tuple[str, list[str] | None]:
+def resolveBuildToolCommand(config: TablishConfig, projectRoot: Path) -> BuildToolCommand:
     """Resolve the active build frontend ('uv' or 'build') and its argv prefix."""
     explicitBuildTool = "build-tool" in config.explicitKeys
     if config.buildTool == "build" and explicitBuildTool:
-        return ("build", findToolCommand("build", "pyproject-build"))
+        return BuildToolCommand(name="build", command=findToolCommand("build", "pyproject-build"))
     if config.buildTool == "uv" and explicitBuildTool:
         uvCmd = findUvCommand()
-        return ("uv", [*uvCmd, "build"] if uvCmd is not None else None)
+        return BuildToolCommand(name="uv", command=[*uvCmd, "build"] if uvCmd is not None else None)
 
     hasUvLock = (projectRoot / "uv.lock").is_file()
     preferUv = config.buildTool in ("uv", "auto") or hasUvLock
     if preferUv:
         uvCmd = findUvCommand()
         if uvCmd is not None:
-            return ("uv", [*uvCmd, "build"])
+            return BuildToolCommand(name="uv", command=[*uvCmd, "build"])
         buildCmd = findToolCommand("build", "pyproject-build")
         if buildCmd is not None:
-            return ("build", buildCmd)
-        return ("uv" if config.buildTool == "uv" or hasUvLock else "build", None)
+            return BuildToolCommand(name="build", command=buildCmd)
+        return BuildToolCommand(name="uv" if config.buildTool == "uv" or hasUvLock else "build", command=None)
 
-    return ("build", findToolCommand("build", "pyproject-build"))
+    return BuildToolCommand(name="build", command=findToolCommand("build", "pyproject-build"))
 
 
 def _formatMissingToolsError(missingTools: t.Sequence[str]) -> str:
@@ -324,7 +378,7 @@ def _uploadDistFiles(
     isResume: bool,
     onMessage: t.MessageCallback | None,
     onUploadStarted: t.Callable[[], None] | None = None,
-) -> tuple[PendingRelease, list[Path]]:
+) -> _UploadResult:
     """Upload remaining dist files one by one, checkpointing resume state after each upload."""
     uploadedSoFar = list(basePending.uploadedFiles)
     remainingList = list(basePending.remainingFiles)
@@ -402,7 +456,7 @@ def _uploadDistFiles(
         remainingFiles=(),
     )
     pendingMod.savePendingRelease(root, gitPending)
-    return (gitPending, uploadedNow)
+    return _UploadResult(pending=gitPending, uploadedFiles=uploadedNow)
 
 
 def _needsVersionCommit(projectRoot: Path, pending: PendingRelease) -> bool:
@@ -648,9 +702,9 @@ def _renderGeneratedFiles(
     generatedFiles: t.Sequence[GeneratedFileConfig],
     newVersion: str,
     projectRoot: Path,
-) -> list[tuple[GeneratedFileConfig, Path, str]]:
+) -> list[_RenderedGeneratedFile]:
     """Compute target paths and rendered contents for all configured generated files."""
-    rendered: list[tuple[GeneratedFileConfig, Path, str]] = []
+    rendered: list[_RenderedGeneratedFile] = []
     for entry in generatedFiles:
         targetPath = projectRoot / entry.path
         if entry.command is not None:
@@ -670,22 +724,22 @@ def _renderGeneratedFiles(
         else:
             assert entry.template is not None
             content = entry.template.replace("{version}", newVersion)
-        rendered.append((entry, targetPath, content))
+        rendered.append(_RenderedGeneratedFile(config=entry, targetPath=targetPath, content=content))
     return rendered
 
 
 def _rollbackVersionFiles(
     semverPath: Path,
     originalSemverContent: str,
-    originalGeneratedContents: t.Sequence[tuple[Path, str | None]],
+    originalGeneratedContents: t.Sequence[_OriginalFileContent],
 ) -> None:
     """Restore semver and generated files to their pre-release contents (deleting newly created files)."""
     semverPath.write_text(originalSemverContent, encoding="utf-8")
-    for targetPath, originalContent in originalGeneratedContents:
-        if originalContent is not None:
-            targetPath.write_text(originalContent, encoding="utf-8")
-        elif targetPath.exists():
-            targetPath.unlink()
+    for original in originalGeneratedContents:
+        if original.content is not None:
+            original.path.write_text(original.content, encoding="utf-8")
+        elif original.path.exists():
+            original.path.unlink()
 
 
 def _buildAndCheckDist(
@@ -727,7 +781,7 @@ def _emitDryRunSummary(
     newVersion: str,
     targetRepo: str,
     distFiles: t.Sequence[Path],
-    renderedGenerated: t.Sequence[tuple[GeneratedFileConfig, Path, str]],
+    renderedGenerated: t.Sequence[_RenderedGeneratedFile],
     commitFiles: t.Sequence[str],
     commitMsg: str,
     tagName: str | None,
@@ -739,8 +793,8 @@ def _emitDryRunSummary(
     _emit(onMessage, "\nDry run succeeded. Built artifacts:")
     for path in distFiles:
         _emit(onMessage, f"  - {path.relative_to(root)}")
-    for entry, _, content in renderedGenerated:
-        _emit(onMessage, f"Would write {entry.path}: {content}")
+    for generated in renderedGenerated:
+        _emit(onMessage, f"Would write {generated.config.path}: {generated.content}")
     if changelogSection is not None and changelogSection.body:
         _emit(
             onMessage,
@@ -883,9 +937,12 @@ def createRelease(
     _runPreReleaseChecks(root, resolvedConfig, tools, options=options, onMessage=onMessage)
 
     renderedGenerated = _renderGeneratedFiles(resolvedConfig.generatedFiles, versionPlan.newVersion, root)
-    originalGeneratedContents: list[tuple[Path, str | None]] = [
-        (targetPath, targetPath.read_text(encoding="utf-8") if targetPath.is_file() else None)
-        for _, targetPath, _ in renderedGenerated
+    originalGeneratedContents: list[_OriginalFileContent] = [
+        _OriginalFileContent(
+            path=item.targetPath,
+            content=item.targetPath.read_text(encoding="utf-8") if item.targetPath.is_file() else None,
+        )
+        for item in renderedGenerated
     ]
 
     uvLockPath = root / "uv.lock"
@@ -896,13 +953,13 @@ def createRelease(
         candidateUvLock = versionMod.renderUpdatedUvLock(originalUvLockContent, versionPlan.newVersion)
         if candidateUvLock is not None and candidateUvLock != originalUvLockContent:
             updatedUvLockContent = candidateUvLock
-            originalGeneratedContents.append((uvLockPath, originalUvLockContent))
+            originalGeneratedContents.append(_OriginalFileContent(path=uvLockPath, content=originalUvLockContent))
             commitUvLock = not git.isGitIgnored(root, uvLockPath)
 
     commitFileList: list[str] = [str(resolvedConfig.semverFile)]
     if commitUvLock:
         commitFileList.append("uv.lock")
-    commitFileList.extend(str(entry.path) for entry, _, _ in renderedGenerated)
+    commitFileList.extend(str(item.config.path) for item in renderedGenerated)
     commitFiles = tuple(commitFileList)
     commitMsg = resolvedConfig.commitMessage.format(version=versionPlan.newVersion)
     tagMsg = resolvedConfig.tagMessage.format(version=versionPlan.newVersion) if tagName is not None else None
@@ -918,9 +975,9 @@ def createRelease(
 
     try:
         _emit(onMessage, f"Bumping {resolvedConfig.semverFile} to {versionPlan.newVersion}...")
-        for _, targetPath, content in renderedGenerated:
-            targetPath.parent.mkdir(parents=True, exist_ok=True)
-            targetPath.write_text(content, encoding="utf-8")
+        for generated in renderedGenerated:
+            generated.targetPath.parent.mkdir(parents=True, exist_ok=True)
+            generated.targetPath.write_text(generated.content, encoding="utf-8")
         if updatedUvLockContent is not None:
             _emit(onMessage, f"Updating root version in uv.lock to {versionPlan.newVersion}...")
             uvLockPath.write_text(updatedUvLockContent, encoding="utf-8")
@@ -1031,7 +1088,7 @@ def _prepareResumeUpload(
     *,
     dryRun: bool,
     onMessage: t.MessageCallback | None,
-) -> tuple[list[str] | None, str | None, bool]:
+) -> _PreparedResumeUpload:
     """Validate credentials, twine availability, and leftover dist files before resuming an upload."""
     secretsPath = resolveSecretsPath(root, config.secretsFile)
     ensureSecretsGitIgnored(root, secretsPath)
@@ -1055,7 +1112,7 @@ def _prepareResumeUpload(
                 + "`twine upload --skip-existing`."
             )
             raise ReleaseError(msg)
-    return (twineCmd, token, tokenFromEnv)
+    return _PreparedResumeUpload(twineCmd=twineCmd, token=token, tokenFromEnv=tokenFromEnv)
 
 
 def _emitResumeDryRunSummary(
