@@ -316,6 +316,27 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(changelog=True, extractChangelog=True, changelogTarget="v1.2.3"),
         None,
     )
+    assert parseArgs(["changelog", "--unreleased"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogUnreleased=True),
+        None,
+    )
+    assert parseArgs(["changelog", "--extract", "--unreleased"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogUnreleased=True),
+        None,
+    )
+    assert parseArgs(["changelog", "--latest"]) == (
+        ReleaseOptions(changelog=True, extractChangelog=True, changelogLatest=True),
+        None,
+    )
+    assert parseArgs(["changelog", "--extract", "--latest", "notes.md"]) == (
+        ReleaseOptions(
+            changelog=True,
+            extractChangelog=True,
+            changelogLatest=True,
+            changelogFilename="notes.md",
+        ),
+        None,
+    )
     assert parseArgs(["changelog", "--init"]) == (ReleaseOptions(changelog=True, initChangelog=True), None)
     assert parseArgs(["changelog", "--init", "CHANGES.md"]) == (
         ReleaseOptions(changelog=True, initChangelog=True, changelogFilename="CHANGES.md"),
@@ -411,16 +432,26 @@ def test_parse_args_modes() -> None:
         ["changelog", "--init", "--release=break"],
         ["changelog", "--init", "--append=hi"],
         ["changelog", "--init", "--target", "1.2.3"],
+        ["changelog", "--init", "--unreleased"],
+        ["changelog", "--init", "--latest"],
+        ["changelog", "--unreleased", "--latest"],
+        ["changelog", "--unreleased", "--target", "1.2.3"],
+        ["changelog", "--latest", "--target", "1.2.3"],
+        ["changelog", "--extract", "--unreleased", "--latest"],
         ["changelog", "--extract", "--dry-run"],
         ["changelog", "--extract", "--force"],
         ["changelog", "--extract", "--release=break"],
         ["changelog", "--extract", "a.md", "b.md"],
         ["changelog", "--release=break", "--force"],
         ["changelog", "--release=break", "--target", "1.2.3"],
+        ["changelog", "--release=break", "--unreleased"],
+        ["changelog", "--release=break", "--latest"],
         ["changelog", "--append=hi", "--release=break"],
         ["changelog", "--append=hi", "--extract"],
         ["changelog", "--append=hi", "--force"],
         ["changelog", "--append=hi", "--target", "1.2.3"],
+        ["changelog", "--append=hi", "--unreleased"],
+        ["changelog", "--append=hi", "--latest"],
         ["changelog", "--test"],
         ["changelog", "--skip-lint"],
         ["changelog", "--skip-changelog"],

@@ -45,7 +45,8 @@ tablish release bugfix --verbose-pypi   # show verbose output and error details 
 tablish info                            # display resolved publish metadata (explicit vs defaulted)
 tablish resume                          # finish remaining upload and/or git steps after a failure
 tablish github-workflow [FILE]          # create .github/workflows/release.yml (or FILE) for GitHub Releases
-tablish changelog [FILE]                # extract latest version's changelog notes (to FILE or stdout; same as `--extract`)
+tablish changelog [FILE]                # extract top changelog section (to FILE or stdout; same as `--extract`)
+tablish changelog --latest [FILE]       # extract latest version section after Unreleased (or `--unreleased` / `--target`)
 tablish changelog --init [FILE]         # create a starter CHANGELOG.md seeded from git history
 tablish changelog --append="MESSAGE"    # append a bulleted entry to the Unreleased section
 tablish changelog --release=TARGET      # promote Unreleased to TARGET (e.g. break, v2.1.0) + fresh Unreleased
@@ -65,7 +66,7 @@ Creates `.github/workflows/release.yml` (or `.github/workflows/<FILENAME>` if an
 
 ### `tablish changelog [FILENAME]`
 
-By default (or explicitly with `--extract`), extracts a version's release notes from the existing changelog—writing to `[FILENAME]` if provided or printing to stdout otherwise. Extracts the latest version section in the changelog (after `## [Unreleased]`, even if it is ahead of your current `semver-file`); pass `--target VERSION_OR_TAG` to extract a specific semver version or tag matching `tag-format`.
+By default (or explicitly with `--extract`), extracts release notes from the existing changelog—writing to `[FILENAME]` if provided or printing to stdout otherwise. Without a selector flag, it extracts the top section of the changelog (whether `Unreleased` or a version); pass one of the mutually exclusive selectors `--unreleased` (explicitly select `Unreleased`), `--latest` (first version section after `Unreleased`, even if ahead of your current `semver-file`), or `--target VERSION_OR_TAG` (specific semver version or tag matching `tag-format`).
 
 Pass `--init [FILENAME]` to create a starter Keep a Changelog file (defaulting to your configured `changelog-file` or `CHANGELOG.md`, or a custom relative path if `[FILENAME]` is provided). If the repository already has git tags matching `tag-format`, it seeds `## [Unreleased]` and dated `## [X.Y.Z] - YYYY-MM-DD` sections with commit subjects between tags (filtering out tablish's version-bump commits); otherwise it generates a minimal Keep a Changelog template. Supports `--dry-run` to preview without writing and `--force` to overwrite an existing changelog.
 

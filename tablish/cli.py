@@ -322,7 +322,7 @@ def _buildArgParser() -> argparse.ArgumentParser:
         parents=[commonParser],
         help="Extract release notes (default), initialize a starter changelog, or update Unreleased.",
         description=(
-            "Extract the latest version's release notes from the changelog (default, or --extract), "
+            "Extract the top section from the changelog (default, or --extract), "
             + "pass --init to create a starter Keep a Changelog file seeded from git history, "
             + "pass --append to add a bullet to Unreleased, or pass --release to promote Unreleased "
             + "to a dated version heading."
@@ -368,11 +368,24 @@ def _buildArgParser() -> argparse.ArgumentParser:
         dest="extract",
         action="store_true",
         help=(
-            "Extract a version's release notes from the changelog "
-            + "(default behavior; defaults to the latest version in the file)."
+            "Extract release notes from the changelog "
+            + "(default behavior; defaults to the top section, whether Unreleased or a version)."
         ),
     )
-    changelogParser.add_argument(
+    selectorGroup = changelogParser.add_mutually_exclusive_group()
+    selectorGroup.add_argument(
+        "--unreleased",
+        dest="unreleased",
+        action="store_true",
+        help="Explicitly extract the Unreleased section (default or --extract).",
+    )
+    selectorGroup.add_argument(
+        "--latest",
+        dest="latest",
+        action="store_true",
+        help="Explicitly extract the latest version section after Unreleased (default or --extract).",
+    )
+    selectorGroup.add_argument(
         "--target",
         dest="target",
         default=None,
@@ -451,6 +464,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
     assert args.command == "changelog"
     isInit = bool(args.init)
     isExplicitExtract = bool(args.extract)
+    isUnreleased = bool(args.unreleased)
+    isLatest = bool(args.latest)
     changelogTarget: str | None = args.target
     changelogRelease: str | None = args.release_target
     rawAppend: list[str] | None = args.append_messages
@@ -468,8 +483,17 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
     if len(activeModes) > 1:
         parser.error(f"cannot combine {' and '.join(activeModes)}.")
     isExtract = isExplicitExtract or not activeModes
-    if changelogTarget is not None and not isExtract:
-        parser.error("--target can only be used when extracting (default or --extract).")
+    selectedExtractFlags = [
+        flag
+        for flag, isSet in (
+            ("--unreleased", isUnreleased),
+            ("--latest", isLatest),
+            ("--target", changelogTarget is not None),
+        )
+        if isSet
+    ]
+    if selectedExtractFlags and not isExtract:
+        parser.error(f"{', '.join(selectedExtractFlags)} can only be used when extracting (default or --extract).")
     if args.force and not isInit:
         parser.error("--force can only be used with --init.")
     if args.dry_run and isExtract:
@@ -482,6 +506,8 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> ParsedArgs:
             initChangelog=isInit,
             extractChangelog=isExtract,
             changelogTarget=changelogTarget,
+            changelogUnreleased=isUnreleased,
+            changelogLatest=isLatest,
             changelogRelease=changelogRelease,
             changelogAppend=changelogAppend,
             dryRun=bool(args.dry_run),
@@ -537,6 +563,8 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             section = extractChangelog(
                 projectRoot=projectDir,
                 target=options.changelogTarget,
+                unreleased=options.changelogUnreleased,
+                latest=options.changelogLatest,
                 outputPath=outputPath,
             )
             if outputPath is None:

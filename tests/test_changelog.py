@@ -29,6 +29,8 @@ from tablish import (
     extractChangelog,
     extractChangelogSection,
     extractLatestChangelogSection,
+    extractTopChangelogSection,
+    extractUnreleasedChangelogSection,
     findChangelogFile,
     main,
     promoteUnreleasedChangelog,
@@ -543,6 +545,10 @@ def test_create_starter_changelog_minimal_overwrite_symlink_and_guards(
         createRelease(ReleaseOptions(extractChangelog=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelogTarget"):
         createRelease(ReleaseOptions(bump="bugfix", changelogTarget="1.2.3"), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogUnreleased"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogUnreleased=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="changelogLatest"):
+        createRelease(ReleaseOptions(bump="bugfix", changelogLatest=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelogRelease"):
         createRelease(ReleaseOptions(bump="bugfix", changelogRelease="break"), projectRoot=repo)
     with pytest.raises(ReleaseError, match="changelogAppend"):
@@ -674,7 +680,7 @@ def test_create_starter_changelog_seeded_from_git_tags_and_config(tmp_path: Path
 
 
 def test_extract_latest_changelog_section() -> None:
-    """Extract the first semver H2 section after Unreleased, ignoring code fences."""
+    """Extract top, unreleased, or latest version H2 sections, ignoring code fences."""
     content = textwrap.dedent(
         """\
         # Changelog
@@ -698,6 +704,15 @@ def test_extract_latest_changelog_section() -> None:
         - Older release.
         """,
     )
+    top = extractTopChangelogSection(content)
+    assert top == ChangelogSection(
+        path=Path(DEFAULT_CHANGELOG_FILE),
+        version=None,
+        heading="## [Unreleased]",
+        body="```md\n## 9.9.9\nfake header inside fence\n```\n\n- Upcoming work",
+    )
+    assert extractUnreleasedChangelogSection(content) == top
+
     latest = extractLatestChangelogSection(content)
     assert latest == ChangelogSection(
         path=Path(DEFAULT_CHANGELOG_FILE),
@@ -706,6 +721,15 @@ def test_extract_latest_changelog_section() -> None:
         body="### Added\n- Shiny feature.",
     )
 
+    # When Unreleased is absent, top section is the first version section.
+    noUnreleased = "# Changelog\n\n## [1.4.0]\n- Only version.\n"
+    assert extractTopChangelogSection(noUnreleased) == ChangelogSection(
+        path=Path(DEFAULT_CHANGELOG_FILE),
+        version="1.4.0",
+        heading="## [1.4.0]",
+        body="- Only version.",
+    )
+    assert extractUnreleasedChangelogSection(noUnreleased) is None
     assert extractLatestChangelogSection("# Changelog\n\n## [Unreleased]\n\n- WIP\n") is None
 
 
@@ -713,7 +737,7 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Extract latest or targeted version to stdout or an arbitrary output file, with clear error handling."""
+    """Extract top, unreleased, latest, or targeted section to stdout or file with clear error handling."""
     # Works even in a plain directory without git or pyproject.toml/tablish.kdl.
     plainDir = tmp_path / "plain"
     plainDir.mkdir()
@@ -737,11 +761,21 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
         encoding="utf-8",
     )
 
-    # Default `tablish changelog` (and explicit `--extract`) prints latest version (2.0.0) to stdout cleanly.
+    # Default `tablish changelog` (and explicit `--extract`) prints the top section (Unreleased here).
     assert main(["changelog", "-C", str(plainDir)]) == 0
-    assert capsys.readouterr().out == "- Major release notes.\n"
+    assert capsys.readouterr().out == "- WIP\n"
 
     assert main(["changelog", "--extract", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- WIP\n"
+
+    # Explicit `--unreleased` selects Unreleased; `--latest` selects first version after Unreleased (2.0.0).
+    assert main(["changelog", "--extract", "--unreleased", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- WIP\n"
+
+    assert main(["changelog", "--extract", "--latest", "-C", str(plainDir)]) == 0
+    assert capsys.readouterr().out == "- Major release notes.\n"
+
+    assert main(["changelog", "--latest", "-C", str(plainDir)]) == 0
     assert capsys.readouterr().out == "- Major release notes.\n"
 
     # Default extract with --target works without explicit --extract too.
@@ -750,7 +784,7 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
 
     # --extract with output file outside project root writes file and stays silent on stdout.
     outsideNotes = tmp_path / "runner_temp" / "release-notes.md"
-    assert main(["changelog", "--extract", str(outsideNotes), "-C", str(plainDir)]) == 0
+    assert main(["changelog", "--extract", "--latest", str(outsideNotes), "-C", str(plainDir)]) == 0
     assert capsys.readouterr().out == ""
     assert outsideNotes.read_text(encoding="utf-8") == "- Major release notes.\n"
 
@@ -760,7 +794,16 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
     assert main(["changelog", "--extract", "--target", "v1.5.0", "-C", str(plainDir)]) == 0
     assert capsys.readouterr().out == "- Earlier release notes.\n"
 
-    # Empty section, missing version, invalid target, and directory output fail cleanly.
+    # When no Unreleased heading exists, default extracts the top version section; --unreleased fails.
+    noUnreleasedDir = tmp_path / "no_unreleased"
+    noUnreleasedDir.mkdir()
+    (noUnreleasedDir / "CHANGELOG.md").write_text("# Changelog\n\n## [3.0.0]\n- Direct release.\n", encoding="utf-8")
+    assert main(["changelog", "-C", str(noUnreleasedDir)]) == 0
+    assert capsys.readouterr().out == "- Direct release.\n"
+    assert main(["changelog", "--extract", "--unreleased", "-C", str(noUnreleasedDir)]) == 1
+    assert "No 'Unreleased' section found" in capsys.readouterr().err
+
+    # Empty section, missing version, invalid target, mutually exclusive selectors, and directory output fail cleanly.
     assert main(["changelog", "--extract", "--target", "1.4.0", "-C", str(plainDir)]) == 1
     assert "is empty" in capsys.readouterr().err
 
@@ -772,12 +815,17 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
     assert main(["changelog", "--extract", "--target", "not-a-ver", "-C", str(plainDir)]) == 1
     assert "Invalid version or tag" in capsys.readouterr().err
 
+    with pytest.raises(ReleaseError, match="Cannot combine more than one"):
+        extractChangelog(projectRoot=plainDir, unreleased=True, latest=True)
+    with pytest.raises(ReleaseError, match="Cannot combine more than one"):
+        extractChangelog(projectRoot=plainDir, target="1.5.0", latest=True)
+
     outDir = tmp_path / "dir_out"
     outDir.mkdir()
     with pytest.raises(ReleaseError, match="is a directory"):
         extractChangelog(projectRoot=plainDir, outputPath=outDir)
 
-    # Project with semver 1.2.3, custom tag-format, and custom changelog-file ahead at 1.3.0.
+    # Project with semver 1.2.3, custom tag-format, and custom changelog-file with empty Unreleased + 1.3.0.
     repo, _ = _createRepoWithChangelog(
         tmp_path,
         name="extractcfg",
@@ -785,8 +833,10 @@ def test_extract_changelog_cli_stdout_file_targets_and_errors(
         changelogRelPath="docs/CHANGES.md",
         extraTablishToml='tag-format = "release-{version}"\nchangelog-file = "docs/CHANGES.md"\n',
     )
-    # Default picks 1.3.0 (ahead of semver.txt's 1.2.3).
-    assert extractChangelog(projectRoot=repo).version == "1.3.0"
+    # Top section is empty Unreleased -> default errors; --latest picks 1.3.0 (ahead of semver.txt's 1.2.3).
+    with pytest.raises(ReleaseError, match="is empty"):
+        extractChangelog(projectRoot=repo)
+    assert extractChangelog(projectRoot=repo, latest=True).version == "1.3.0"
     assert extractChangelog(projectRoot=repo, target="release-1.3.0").body == "- Ahead of semver."
 
     # Missing changelog and disabled changelog fail with helpful messages.
@@ -922,7 +972,7 @@ def test_promote_unreleased_changelog_targets_dry_run_and_cli(
     verified = verifyChangelogEntry(repo, "2.1.0")
     assert verified is not None
     assert verified.body == "- Breaking API improvement."
-    assert extractChangelog(projectRoot=repo).version == "2.1.0"
+    assert extractChangelog(projectRoot=repo, latest=True).version == "2.1.0"
 
     # Running again immediately fails because the newly added Unreleased section is empty.
     assert main(["changelog", "--release=bugfix", "-C", str(repo)]) == 1
@@ -1063,7 +1113,7 @@ def test_append_unreleased_changelog_cli_multiple_dry_run_and_promote(
 
     # Promoting and extracting the appended entries works seamlessly end-to-end.
     promoteUnreleasedChangelog("feature", projectRoot=repo, releaseDate=datetime.date(2026, 12, 22))
-    extracted = extractChangelog(projectRoot=repo)
+    extracted = extractChangelog(projectRoot=repo, latest=True)
     assert extracted.version == "1.3.0"
     assert extracted.body == "- First feature.\n- Second feature.\n- Third fix."
 

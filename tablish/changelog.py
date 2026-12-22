@@ -47,12 +47,19 @@ _CHANGELOG_HEADER: t.Final[str] = textwrap.dedent(
 
 @dataclass(frozen=True, slots=True)
 class ChangelogSection:
-    """A matched version section extracted from a Markdown changelog."""
+    """A matched version or Unreleased section extracted from a Markdown changelog."""
 
     path: Path
-    version: str
+    version: str | None
     heading: str
     body: str
+
+
+class _MatchedHeading(t.NamedTuple):
+    """A matched H2 heading line and its optional semver string (None for Unreleased)."""
+
+    heading: str
+    version: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,15 +172,14 @@ def buildVersionHeadingPattern(version: str) -> re.Pattern[str]:
 
 def _extractSectionMatching(
     content: str,
-    matchHeading: t.Callable[[str], str | None],
+    matchHeading: t.Callable[[str], _MatchedHeading | None],
     *,
     path: Path = Path(DEFAULT_CHANGELOG_FILE),
 ) -> ChangelogSection | None:
     """Extract the first H2 Markdown section whose heading matches matchHeading, ignoring fenced code."""
     fenceChar: str | None = None
     fenceLen = 0
-    matchedHeading: str | None = None
-    matchedVersion: str | None = None
+    matched: _MatchedHeading | None = None
     bodyLines: list[str] = []
 
     for line in content.splitlines():
@@ -187,36 +193,51 @@ def _extractSectionMatching(
             ):
                 fenceChar = None
                 fenceLen = 0
-            if matchedHeading is not None:
+            if matched is not None:
                 bodyLines.append(line)
             continue
 
         if fenceMatch is not None and (fenceMatch.group(1)[0] != "`" or "`" not in fenceMatch.group(2)):
             fenceChar = fenceMatch.group(1)[0]
             fenceLen = len(fenceMatch.group(1))
-            if matchedHeading is not None:
+            if matched is not None:
                 bodyLines.append(line)
             continue
 
-        if matchedHeading is None:
-            version = matchHeading(line)
-            if version is not None:
-                matchedHeading = line.strip()
-                matchedVersion = version
+        if matched is None:
+            found = matchHeading(line)
+            if found is not None:
+                matched = found
         elif _SECTION_BOUNDARY_RE.match(line):
             break
         else:
             bodyLines.append(line)
 
-    if matchedHeading is None or matchedVersion is None:
+    if matched is None:
         return None
 
     return ChangelogSection(
         path=path,
-        version=matchedVersion,
-        heading=matchedHeading,
+        version=matched.version,
+        heading=matched.heading,
         body="\n".join(bodyLines).strip(),
     )
+
+
+def _matchAnyVersionHeading(line: str) -> _MatchedHeading | None:
+    """Return _MatchedHeading if line is any semver H2 heading, else None."""
+    match = _ANY_VERSION_HEADING_RE.match(line)
+    if match is None:
+        return None
+    version = match.group("bracketed") or match.group("plain")
+    return _MatchedHeading(heading=line.strip(), version=version)
+
+
+def _matchUnreleasedHeading(line: str) -> _MatchedHeading | None:
+    """Return _MatchedHeading if line is an Unreleased H2 heading, else None."""
+    if _UNRELEASED_HEADING_RE.match(line) is None:
+        return None
+    return _MatchedHeading(heading=line.strip(), version=None)
 
 
 def extractChangelogSection(
@@ -229,9 +250,18 @@ def extractChangelogSection(
     headingPattern = buildVersionHeadingPattern(version)
     return _extractSectionMatching(
         content,
-        lambda line: version if headingPattern.match(line) else None,
+        lambda line: _MatchedHeading(heading=line.strip(), version=version) if headingPattern.match(line) else None,
         path=path,
     )
+
+
+def extractUnreleasedChangelogSection(
+    content: str,
+    *,
+    path: Path = Path(DEFAULT_CHANGELOG_FILE),
+) -> ChangelogSection | None:
+    """Extract the Unreleased H2 section from content, ignoring headings inside code fences."""
+    return _extractSectionMatching(content, _matchUnreleasedHeading, path=path)
 
 
 def extractLatestChangelogSection(
@@ -240,14 +270,20 @@ def extractLatestChangelogSection(
     path: Path = Path(DEFAULT_CHANGELOG_FILE),
 ) -> ChangelogSection | None:
     """Extract the first H2 semver version section in content (skipping Unreleased and code fences)."""
+    return _extractSectionMatching(content, _matchAnyVersionHeading, path=path)
 
-    def _matchAnyVersion(line: str) -> str | None:
-        match = _ANY_VERSION_HEADING_RE.match(line)
-        if match is None:
-            return None
-        return match.group("bracketed") or match.group("plain")
 
-    return _extractSectionMatching(content, _matchAnyVersion, path=path)
+def extractTopChangelogSection(
+    content: str,
+    *,
+    path: Path = Path(DEFAULT_CHANGELOG_FILE),
+) -> ChangelogSection | None:
+    """Extract the first H2 section in content that is either Unreleased or a semver version."""
+    return _extractSectionMatching(
+        content,
+        lambda line: _matchUnreleasedHeading(line) or _matchAnyVersionHeading(line),
+        path=path,
+    )
 
 
 def _loadExistingChangelog(
@@ -312,9 +348,16 @@ def extractChangelog(
     projectRoot: Path | None = None,
     config: TablishConfig | None = None,
     target: str | None = None,
+    unreleased: bool = False,
+    latest: bool = False,
     outputPath: Path | None = None,
 ) -> ChangelogSection:
-    """Extract a non-empty version section from the project's changelog (defaulting to latest version)."""
+    """Extract a non-empty section from the project's changelog (defaulting to the top section)."""
+    selectorCount = sum(1 for selected in (target is not None, unreleased, latest) if selected)
+    if selectorCount > 1:
+        msg = "Cannot combine more than one of target, unreleased, and latest."
+        raise ReleaseError(msg)
+
     loaded = _loadExistingChangelog(projectRoot, config=config, inputFilename=None)
     relDisplay = loaded.relPath.as_posix()
 
@@ -326,10 +369,20 @@ def extractChangelog(
         if section is None:
             msg = f"No section for version {version} found in {relDisplay}."
             raise ReleaseError(msg)
-    else:
+    elif unreleased:
+        section = extractUnreleasedChangelogSection(loaded.content, path=loaded.relPath)
+        if section is None:
+            msg = f"No 'Unreleased' section found in {relDisplay}."
+            raise ReleaseError(msg)
+    elif latest:
         section = extractLatestChangelogSection(loaded.content, path=loaded.relPath)
         if section is None:
             msg = f"No version section found in {relDisplay}."
+            raise ReleaseError(msg)
+    else:
+        section = extractTopChangelogSection(loaded.content, path=loaded.relPath)
+        if section is None:
+            msg = f"No Unreleased or version section found in {relDisplay}."
             raise ReleaseError(msg)
 
     if not section.body:

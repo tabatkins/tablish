@@ -48,6 +48,8 @@ class ReleaseOptions:
     initChangelog: bool = False
     extractChangelog: bool = False
     changelogTarget: str | None = None
+    changelogUnreleased: bool = False
+    changelogLatest: bool = False
     changelogRelease: str | None = None
     changelogAppend: tuple[str, ...] = ()
     force: bool = False
@@ -61,6 +63,8 @@ class ReleaseOptions:
             or self.initChangelog
             or self.extractChangelog
             or self.changelogTarget is not None
+            or self.changelogUnreleased
+            or self.changelogLatest
             or self.changelogRelease is not None
             or self.changelogAppend,
         )
@@ -585,6 +589,9 @@ def _validateReleaseOptions(options: ReleaseOptions) -> None:
         raise ReleaseError(msg)
     if options.changelogTarget is not None:
         msg = "changelogTarget is only supported with 'changelog --extract'."
+        raise ReleaseError(msg)
+    if options.changelogUnreleased or options.changelogLatest:
+        msg = "changelogUnreleased and changelogLatest are only supported with 'changelog --extract'."
         raise ReleaseError(msg)
     if options.changelogRelease is not None:
         msg = "changelogRelease is only supported with 'changelog --release'."
