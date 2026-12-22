@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verify matching changelog section before releasing.
 - Move the release commands to a 'release' subcommand.
 - For dev installs, look up the live version locally and append the commit hash.
+- Made sure all uses of versions/tags parsed the same way.
+- Added 'changelog --release', which promotes the current Unreleased section to a versioned section, according to the bump you provide.
+- Added 'changelog --append', to add a new bulleted item to the Unreleased section.
+- Moved changelog initialization to '--init', and made the default be '--extract' instead.
+- Make --extract default to the top section regardless of type, and added explicit --unreleased and --latest flags to complement --target
 
 ## [1.3.0] - 2026-12-21
 
