@@ -239,6 +239,8 @@ def test_create_github_workflow_validation_symlink_and_cli(
         resumeRelease(ReleaseOptions(resume=True, force=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="Cannot combine 'github-workflow'"):
         createGithubReleaseWorkflow(ReleaseOptions(githubWorkflow=True, test=True), projectRoot=repo)
+    with pytest.raises(ReleaseError, match="Cannot combine 'github-workflow'"):
+        createGithubReleaseWorkflow(ReleaseOptions(githubWorkflow=True, skipChangelog=True), projectRoot=repo)
     with pytest.raises(ReleaseError, match="Cannot specify both"):
         createGithubReleaseWorkflow(
             ReleaseOptions(githubWorkflow=True, workflowFilename="custom.yml"),

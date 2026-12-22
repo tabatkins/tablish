@@ -40,6 +40,8 @@ def test_parse_defaults_empty_pyproject() -> None:
     assert cfg.buildDirs == DEFAULT_BUILD_DIRS
     assert cfg.lintEnabled is True
     assert cfg.lintCommand is None
+    assert cfg.changelogEnabled is True
+    assert cfg.changelogFile is None
     assert cfg.checkManifest is True
     assert cfg.checkManifestArgs == DEFAULT_CHECK_MANIFEST_ARGS
     assert cfg.tag is True
@@ -110,6 +112,7 @@ def test_explicit_tablish_keys_override_inferred_values() -> None:
                     "test-pypi-url": "https://test.example.com/legacy/",
                     "build-dirs": ["build", "dist", "out"],
                     "lint-command": ["pytest", "-q"],
+                    "changelog-file": "docs/CHANGES.md",
                     "check-manifest": False,
                     "check-manifest-args": [],
                     "tag": False,
@@ -140,6 +143,8 @@ def test_explicit_tablish_keys_override_inferred_values() -> None:
     assert cfg.buildDirs == ("build", "dist", "out")
     assert cfg.lintEnabled is True
     assert cfg.lintCommand == ("pytest", "-q")
+    assert cfg.changelogEnabled is True
+    assert cfg.changelogFile == Path("docs/CHANGES.md")
     assert cfg.checkManifest is False
     assert not cfg.checkManifestArgs
     assert cfg.tag is False
@@ -183,6 +188,56 @@ def test_lint_command_variants(
     cfg = parseConfigData({"tool": {"tablish": {"lint-command": rawLint}}})
     assert cfg.lintEnabled is expectedEnabled
     assert cfg.lintCommand == expectedCmd
+
+
+@pytest.mark.parametrize(
+    ("rawChangelog", "expectedEnabled", "expectedPath"),
+    [
+        (False, False, None),
+        (True, True, None),
+        ("", False, None),
+        ("   ", False, None),
+        ("CHANGES.md", True, Path("CHANGES.md")),
+        ("docs/CHANGELOG.md", True, Path("docs/CHANGELOG.md")),
+    ],
+)
+def test_changelog_file_variants(
+    rawChangelog: object,
+    expectedEnabled: bool,
+    expectedPath: Path | None,
+) -> None:
+    """Verify changelog-file accepts booleans, empty strings, and relative paths."""
+    cfg = parseConfigData({"tool": {"tablish": {"changelog-file": rawChangelog}}})
+    assert cfg.changelogEnabled is expectedEnabled
+    assert cfg.changelogFile == expectedPath
+
+
+def test_changelog_file_kdl_and_validation() -> None:
+    """Verify changelog-file KDL forms, override behavior, and invalid value rejection."""
+    assert parseConfigData(kdlData="changelog-file #false\n").changelogEnabled is False
+    assert parseConfigData(kdlData="changelog-file #null\n").changelogEnabled is False
+    assert parseConfigData(kdlData='changelog-file ""\n').changelogEnabled is False
+    cfgTrue = parseConfigData(kdlData="changelog-file #true\n")
+    assert cfgTrue.changelogEnabled is True
+    assert cfgTrue.changelogFile is None
+    cfgCustom = parseConfigData(kdlData='changelog-file "docs/CHANGES.md"\n')
+    assert cfgCustom.changelogEnabled is True
+    assert cfgCustom.changelogFile == Path("docs/CHANGES.md")
+
+    overridden = parseConfigData(
+        {"tool": {"tablish": {"changelog-file": "CHANGES.md"}}},
+        kdlData="changelog-file #false\n",
+    )
+    assert overridden.changelogEnabled is False
+    assert overridden.changelogFile is None
+    assert overridden.explicitOrigin("changelog-file") == TABLISH_KDL_FILENAME
+
+    for badToml in ("../CHANGELOG.md", "/abs/CHANGELOG.md", 123):
+        with pytest.raises(ReleaseError, match="changelog-file"):
+            parseConfigData({"tool": {"tablish": {"changelog-file": badToml}}})
+    for badKdl in ('changelog-file "../CHANGELOG.md"\n', "changelog-file 123\n", "changelog-file\n"):
+        with pytest.raises(ReleaseError, match="changelog-file"):
+            parseConfigData(kdlData=badKdl)
 
 
 def test_unknown_config_key_raises() -> None:
@@ -266,6 +321,7 @@ def test_kdl_full_config_all_keys() -> None:
         test-pypi-url "https://test.example.com/legacy/"
         build-dirs build dist out
         lint-command pytest -q
+        changelog-file "docs/CHANGES.md"
         check-manifest #false
         check-manifest-args
         tag #false
@@ -291,6 +347,8 @@ def test_kdl_full_config_all_keys() -> None:
     assert cfg.buildDirs == ("build", "dist", "out")
     assert cfg.lintEnabled is True
     assert cfg.lintCommand == ("pytest", "-q")
+    assert cfg.changelogEnabled is True
+    assert cfg.changelogFile == Path("docs/CHANGES.md")
     assert cfg.checkManifest is False
     assert not cfg.checkManifestArgs
     assert cfg.tag is False

@@ -6,7 +6,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import git, pending, release, t, version as versionMod
+from . import changelog, git, pending, release, t, version as versionMod
 from .config import TABLISH_KDL_FILENAME, ReleaseError, TablishConfig, loadConfig
 from .workflow import findGithubWorkflows
 
@@ -331,6 +331,24 @@ def _collectGitReleaseMetadata(
         items.append(_configItem(config, section, "generated-files", f"{fileCount} {fileNoun}", details=genDetails))
     else:
         items.append(_configItem(config, section, "generated-files", "(none)"))
+
+    if opts.skipChangelog:
+        items.append(MetadataItem(section, "changelog-file", "disabled", "cli", "--skip-changelog"))
+    elif not config.changelogEnabled:
+        items.append(_configItem(config, section, "changelog-file", "disabled"))
+    elif config.changelogFile is not None:
+        exists = (root / config.changelogFile).is_file()
+        display = f"{config.changelogFile.as_posix()} ({'found' if exists else 'not found'})"
+        changelogStatus: t.MetadataStatus = "ok" if exists else "warning"
+        items.append(_configItem(config, section, "changelog-file", display, status=changelogStatus))
+    else:
+        detectedChangelog = changelog.findChangelogFile(root)
+        if detectedChangelog is not None:
+            items.append(
+                _configItem(config, section, "changelog-file", f"{detectedChangelog.as_posix()} (found)", status="ok"),
+            )
+        else:
+            items.append(_configItem(config, section, "changelog-file", "not found (optional)"))
 
     workflows = findGithubWorkflows(root)
     if workflows:

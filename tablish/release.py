@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import git, pending as pendingMod, t, version as versionMod
+from . import changelog, git, pending as pendingMod, t, version as versionMod
 from .config import (
     DEFAULT_PYPI_SECRET_KEY,
     DEFAULT_TEST_PYPI_SECRET_KEY,
@@ -36,6 +36,7 @@ class ReleaseOptions:
     test: bool = False
     dryRun: bool = False
     skipLint: bool = False
+    skipChangelog: bool = False
     noTag: bool = False
     verbosePypi: bool = False
     info: bool = False
@@ -718,6 +719,7 @@ def _emitDryRunSummary(
     commitMsg: str,
     tagName: str | None,
     isTest: bool,
+    changelogSection: changelog.ChangelogSection | None = None,
     onMessage: t.MessageCallback | None,
 ) -> None:
     """Print the planned release actions for a --dry-run invocation."""
@@ -726,6 +728,11 @@ def _emitDryRunSummary(
         _emit(onMessage, f"  - {path.relative_to(root)}")
     for entry, _, content in renderedGenerated:
         _emit(onMessage, f"Would write {entry.path}: {content}")
+    if changelogSection is not None and changelogSection.body:
+        _emit(
+            onMessage,
+            f"Verified changelog section {changelogSection.heading!r} in {changelogSection.path.as_posix()}.",
+        )
     _emit(onMessage, f"Would upload {newVersion} to {targetRepo}.")
     if isTest:
         _emit(onMessage, "Would roll back version files and skip git commit/tag/push (--test).")
@@ -826,6 +833,22 @@ def createRelease(
         msg = f"Git tag {tagName} already exists."
         raise ReleaseError(msg)
 
+    changelogSection: changelog.ChangelogSection | None = None
+    if not options.skipChangelog:
+        warnOnlyMode: str | None = None
+        if options.dryRun:
+            warnOnlyMode = "--dry-run"
+        elif options.test:
+            warnOnlyMode = "--test"
+        changelogSection = changelog.verifyChangelogEntry(
+            root,
+            versionPlan.newVersion,
+            changelogEnabled=resolvedConfig.changelogEnabled,
+            changelogFile=resolvedConfig.changelogFile,
+            warnOnlyMode=warnOnlyMode,
+            onMessage=onMessage,
+        )
+
     tools = _resolveReleaseTools(resolvedConfig, options, root)
     token, tokenFromEnv = loadPyPiToken(
         secretsPath,
@@ -903,6 +926,7 @@ def createRelease(
                 commitMsg=commitMsg,
                 tagName=tagName,
                 isTest=options.test,
+                changelogSection=changelogSection,
                 onMessage=onMessage,
             )
             return ReleaseResult(

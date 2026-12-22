@@ -6,11 +6,12 @@ A typed Python 3.12+ CLI tool for releasing Python packages to PyPI, configured 
 
 1. Verifies you are at the root of the expected git repository with a clean working tree.
 2. Reads and bumps your version (`[project].version` in `pyproject.toml`, or a plain-text semver file) via `break`/`major`, `feature`/`minor`, `bugfix`/`patch`, or an explicit `MAJOR.MINOR.PATCH` version, and keeps the root package version in `uv.lock` in sync when present.
-3. Runs your project's lint/test command (or `check-manifest` for setuptools projects when `--skip-lint` is passed) and verifies it leaves the working tree clean.
-4. Optionally generates extra version/metadata files (and rolls them back automatically on `--dry-run`, `--test`, or failure).
-5. Builds sdist and wheel (`uv build` for `uv`/`uv_build` projects, or `build` for traditional setuptools projects) and validates them with `twine check`.
-6. Uploads to PyPI (or `test.pypi.org` with `--test`) using a token from `secrets.json` or `TWINE_PASSWORD`.
-7. Commits the updated version file(s) (including `uv.lock` when present), creates an annotated git tag, and pushes with `--follow-tags`.
+3. If a `CHANGELOG.md` (or configured `changelog-file`) exists, verifies that it contains a non-empty `##` section for the target version (erroring on real releases, warning on `--dry-run` / `--test`; bypass with `--skip-changelog`).
+4. Runs your project's lint/test command (or `check-manifest` for setuptools projects when `--skip-lint` is passed) and verifies it leaves the working tree clean.
+5. Optionally generates extra version/metadata files (and rolls them back automatically on `--dry-run`, `--test`, or failure).
+6. Builds sdist and wheel (`uv build` for `uv`/`uv_build` projects, or `build` for traditional setuptools projects) and validates them with `twine check`.
+7. Uploads to PyPI (or `test.pypi.org` with `--test`) using a token from `secrets.json` or `TWINE_PASSWORD`.
+8. Commits the updated version file(s) (including `uv.lock` when present), creates an annotated git tag, and pushes with `--follow-tags`.
 
 ## Installation
 
@@ -38,6 +39,7 @@ tablish release feature --dry-run       # bump minor version (or `minor`) withou
 tablish release break --test            # bump major version (or `major`), upload to test.pypi.org, and roll back
 tablish release 2.0.0                   # release an explicit version
 tablish release bugfix --skip-lint      # skip lint command (still runs check-manifest if enabled)
+tablish release bugfix --skip-changelog # skip verifying a matching section in CHANGELOG.md
 tablish release bugfix --no-tag         # skip creating/pushing a git tag
 tablish release bugfix --verbose-pypi   # show verbose output and error details from PyPI upload
 tablish info                            # display resolved publish metadata (explicit vs defaulted)
@@ -47,7 +49,7 @@ tablish github-workflow [FILE]          # create .github/workflows/release.yml (
 
 ### `tablish info`
 
-Prints the resolved metadata and preflight status that `tablish` would use to publish—including project paths, current version, target repository, credential and gitignore status (without printing any token), lint/build settings, required tools, and git release settings. Each entry shows whether it was set explicitly in `tablish.kdl` or `[tool.tablish]` in `pyproject.toml`, inferred from `pyproject.toml`, defaulted, or overridden by CLI flags (such as `--test`, `--skip-lint`, `--no-tag`, `--verbose-pypi`, or `-C`), using terminal color when supported.
+Prints the resolved metadata and preflight status that `tablish` would use to publish—including project paths, current version, target repository, credential and gitignore status (without printing any token), lint/build settings, required tools, and git release settings. Each entry shows whether it was set explicitly in `tablish.kdl` or `[tool.tablish]` in `pyproject.toml`, inferred from `pyproject.toml`, defaulted, or overridden by CLI flags (such as `--test`, `--skip-lint`, `--skip-changelog`, `--no-tag`, `--verbose-pypi`, or `-C`), using terminal color when supported.
 
 ### `tablish resume`
 
@@ -90,6 +92,7 @@ test-pypi-url = "https://test.pypi.org/legacy/"
 build-dirs = ["build", "dist"]
 build-tool = "auto"                 # "uv", "build", or "auto" (inferred from uv_build / [tool.uv] / uv.lock)
 lint-command = ["sh", "lint"]       # list of args, shell string, or false to disable (defaults to ./lint)
+changelog-file = "CHANGELOG.md"     # relative path, true (auto-detect CHANGELOG.md if present), or false to disable
 check-manifest = true               # defaults to false for non-setuptools backends (like uv_build); runs when lint is skipped/disabled
 check-manifest-args = ["--no-build-isolation"]
 tag = true                          # create and push an annotated git tag (overridden by --no-tag)
@@ -113,6 +116,7 @@ test-pypi-url "https://test.pypi.org/legacy/"
 build-dirs build dist               // positional args, child `- dir` nodes, or empty for []
 build-tool auto                     // uv, build, or auto
 lint-command sh lint                // argv args, single shell string, or #false / #null to disable
+changelog-file CHANGELOG.md         // relative path, #true (auto-detect CHANGELOG.md if present), or #false / #null to disable
 check-manifest #true
 check-manifest-args --no-build-isolation
 tag #true

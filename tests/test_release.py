@@ -214,7 +214,18 @@ def test_parse_and_bump_semver() -> None:
 def test_parse_args_modes() -> None:
     """Verify CLI subcommand parsing, positional semver handling, -C placement, and invalid flag checks."""
     opts, projectDir = parseArgs(
-        ["release", "feature", "--dry-run", "--test", "--skip-lint", "--no-tag", "--verbose-pypi", "-C", "sub"],
+        [
+            "release",
+            "feature",
+            "--dry-run",
+            "--test",
+            "--skip-lint",
+            "--skip-changelog",
+            "--no-tag",
+            "--verbose-pypi",
+            "-C",
+            "sub",
+        ],
     )
     assert opts == ReleaseOptions(
         bump="feature",
@@ -222,6 +233,7 @@ def test_parse_args_modes() -> None:
         test=True,
         dryRun=True,
         skipLint=True,
+        skipChangelog=True,
         noTag=True,
         verbosePypi=True,
     )
@@ -245,8 +257,8 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(test=True, noTag=True, info=True),
         Path("sub"),
     )
-    assert parseArgs(["-C", "sub", "info", "--skip-lint", "--verbose-pypi"]) == (
-        ReleaseOptions(skipLint=True, verbosePypi=True, info=True),
+    assert parseArgs(["-C", "sub", "info", "--skip-lint", "--skip-changelog", "--verbose-pypi"]) == (
+        ReleaseOptions(skipLint=True, skipChangelog=True, verbosePypi=True, info=True),
         Path("sub"),
     )
     assert parseArgs(["resume"]) == (ReleaseOptions(resume=True), None)
@@ -296,10 +308,12 @@ def test_parse_args_modes() -> None:
         ["resume", "publish.yml"],
         ["resume", "--test"],
         ["resume", "--skip-lint"],
+        ["resume", "--skip-changelog"],
         ["resume", "--force"],
         ["github-workflow", "a.yml", "b.yml"],
         ["github-workflow", "--test"],
         ["github-workflow", "--skip-lint"],
+        ["github-workflow", "--skip-changelog"],
         ["github-workflow", "--no-tag"],
         ["github-workflow", "--verbose-pypi"],
         ["invalid"],

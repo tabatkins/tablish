@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from .changelog import (
+    ChangelogSection as ChangelogSection,
+    buildVersionHeadingPattern as buildVersionHeadingPattern,
+    extractChangelogSection as extractChangelogSection,
+    findChangelogFile as findChangelogFile,
+    verifyChangelogEntry as verifyChangelogEntry,
+)
 from .cli import (
     formatReleaseMetadata as formatReleaseMetadata,
     main as main,
@@ -11,6 +18,7 @@ from .cli import (
 from .config import (
     DEFAULT_BUILD_DIRS as DEFAULT_BUILD_DIRS,
     DEFAULT_BUILD_TOOL as DEFAULT_BUILD_TOOL,
+    DEFAULT_CHANGELOG_FILE as DEFAULT_CHANGELOG_FILE,
     DEFAULT_CHECK_MANIFEST_ARGS as DEFAULT_CHECK_MANIFEST_ARGS,
     DEFAULT_COMMIT_MESSAGE as DEFAULT_COMMIT_MESSAGE,
     DEFAULT_PYPI_SECRET_KEY as DEFAULT_PYPI_SECRET_KEY,
@@ -82,6 +90,7 @@ from .workflow import (
 __all__ = [
     "DEFAULT_BUILD_DIRS",
     "DEFAULT_BUILD_TOOL",
+    "DEFAULT_CHANGELOG_FILE",
     "DEFAULT_CHECK_MANIFEST_ARGS",
     "DEFAULT_COMMIT_MESSAGE",
     "DEFAULT_GITHUB_WORKFLOW_DIR",
@@ -96,6 +105,7 @@ __all__ = [
     "DEFAULT_TEST_PYPI_URL",
     "PENDING_RELEASE_FILENAME",
     "TABLISH_KDL_FILENAME",
+    "ChangelogSection",
     "GeneratedFileConfig",
     "MetadataItem",
     "PendingRelease",
@@ -105,12 +115,15 @@ __all__ = [
     "ReleaseResult",
     "TablishConfig",
     "WorkflowResult",
+    "buildVersionHeadingPattern",
     "bumpSemver",
     "cleanBuildArtifacts",
     "collectReleaseMetadata",
     "createGithubReleaseWorkflow",
     "createRelease",
     "ensureSecretsGitIgnored",
+    "extractChangelogSection",
+    "findChangelogFile",
     "findGithubWorkflows",
     "findToolCommand",
     "findUvCommand",
@@ -140,4 +153,5 @@ __all__ = [
     "runCommand",
     "supportsColor",
     "tagFormatToGithubPattern",
+    "verifyChangelogEntry",
 ]

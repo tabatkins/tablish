@@ -216,6 +216,12 @@ def _buildArgParser() -> argparse.ArgumentParser:
         help="Skip running the configured lint command before building (still runs check-manifest if enabled).",
     )
     releaseParser.add_argument(
+        "--skip-changelog",
+        dest="skip_changelog",
+        action="store_true",
+        help="Skip verifying that the changelog contains a section for the target version.",
+    )
+    releaseParser.add_argument(
         "--no-tag",
         dest="no_tag",
         action="store_true",
@@ -245,6 +251,12 @@ def _buildArgParser() -> argparse.ArgumentParser:
         dest="skip_lint",
         action="store_true",
         help="Preview publish metadata with the configured lint command skipped.",
+    )
+    infoParser.add_argument(
+        "--skip-changelog",
+        dest="skip_changelog",
+        action="store_true",
+        help="Preview publish metadata with changelog verification skipped.",
     )
     infoParser.add_argument(
         "--no-tag",
@@ -329,6 +341,7 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
                 test=bool(args.test),
                 dryRun=bool(args.dry_run),
                 skipLint=bool(args.skip_lint),
+                skipChangelog=bool(args.skip_changelog),
                 noTag=bool(args.no_tag),
                 verbosePypi=bool(args.verbose_pypi),
             ),
@@ -340,6 +353,7 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
                 info=True,
                 test=bool(args.test),
                 skipLint=bool(args.skip_lint),
+                skipChangelog=bool(args.skip_changelog),
                 noTag=bool(args.no_tag),
                 verbosePypi=bool(args.verbose_pypi),
             ),

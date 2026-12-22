@@ -15,6 +15,7 @@ _PYPROJECT_FILENAME: t.Final[str] = "pyproject.toml"
 TABLISH_KDL_FILENAME: t.Final[str] = "tablish.kdl"
 DEFAULT_TEST_PYPI_URL: t.Final[str] = "https://test.pypi.org/legacy/"
 DEFAULT_SEMVER_FILE: t.Final[str] = "semver.txt"
+DEFAULT_CHANGELOG_FILE: t.Final[str] = "CHANGELOG.md"
 DEFAULT_SECRETS_FILE: t.Final[str] = "secrets.json"
 DEFAULT_PYPI_SECRET_KEY: t.Final[str] = "pypi.org release key"  # noqa: S105
 DEFAULT_TEST_PYPI_SECRET_KEY: t.Final[str] = "test.pypi.org release key"  # noqa: S105
@@ -50,7 +51,7 @@ _KNOWN_CONFIG_KEYS: t.Final[frozenset[str]] = (
     | _SCALAR_OPTIONAL_STRING_KEYS
     | _SCALAR_BOOL_KEYS
     | _STRING_LIST_KEYS
-    | frozenset({"lint-command", "generated-files"})
+    | frozenset({"lint-command", "changelog-file", "generated-files"})
 )
 _KNOWN_KDL_NODES: t.Final[frozenset[str]] = _KNOWN_CONFIG_KEYS | frozenset({"generated-file"})
 _KNOWN_GENERATED_FILE_KEYS: t.Final[frozenset[str]] = frozenset({"path", "command", "template"})
@@ -85,6 +86,8 @@ class TablishConfig:
     buildTool: t.BuildTool = DEFAULT_BUILD_TOOL
     lintEnabled: bool = True
     lintCommand: tuple[str, ...] | None = None
+    changelogEnabled: bool = True
+    changelogFile: Path | None = None
     checkManifest: bool = True
     checkManifestArgs: tuple[str, ...] = DEFAULT_CHECK_MANIFEST_ARGS
     tag: bool = True
@@ -224,6 +227,20 @@ def _parseLintCommand(raw: object, keyLabel: str) -> tuple[bool, tuple[str, ...]
             return (False, None)
         return (True, _parseStringList(raw, keyLabel, allowEmpty=False))
     msg = f"{keyLabel} must be a command string, list of strings, or false."
+    raise ReleaseError(msg)
+
+
+def _parseChangelogFile(raw: object, keyLabel: str) -> tuple[bool, Path | None]:
+    """Parse changelog-file into (changelogEnabled, explicitChangelogPath)."""
+    if raw is False:
+        return (False, None)
+    if raw is True:
+        return (True, None)
+    if isinstance(raw, str):
+        if not raw.strip():
+            return (False, None)
+        return (True, _validateRelativePath(raw, keyLabel))
+    msg = f"{keyLabel} must be a relative path string or false."
     raise ReleaseError(msg)
 
 
@@ -538,6 +555,9 @@ def _parseKdlDocument(doc: kdl.Document) -> dict[str, t.Any]:
             kdlTable[node.name] = "" if optionalVal is None else optionalVal
         elif node.name in _STRING_LIST_KEYS:
             kdlTable[node.name] = _parseKdlStringListNode(node, keyLabel)
+        elif node.name == "changelog-file":
+            rawChangelog = _parseKdlScalarArg(node, keyLabel)
+            kdlTable[node.name] = False if rawChangelog is None else rawChangelog
         else:
             assert node.name == "lint-command"
             rawLint = _parseKdlCommandNode(node, keyLabel)
@@ -647,6 +667,14 @@ def parseConfigData(
     else:
         lintEnabled, lintCommand = (True, None)
 
+    if "changelog-file" in tablishTable:
+        changelogEnabled, changelogFile = _parseChangelogFile(
+            tablishTable["changelog-file"],
+            _label("changelog-file"),
+        )
+    else:
+        changelogEnabled, changelogFile = (True, None)
+
     if "check-manifest" in tablishTable:
         checkManifest = _parseBool(tablishTable["check-manifest"], _label("check-manifest"))
     elif buildBackend is not None and not _isSetuptoolsBackend(buildBackend):
@@ -679,6 +707,8 @@ def parseConfigData(
         buildTool=buildTool,
         lintEnabled=lintEnabled,
         lintCommand=lintCommand,
+        changelogEnabled=changelogEnabled,
+        changelogFile=changelogFile,
         checkManifest=checkManifest,
         checkManifestArgs=checkManifestArgs,
         tag=_bool("tag", default=True),
