@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-22
+
 - Update GitHub Release workflow to extract changelog notes.
 - Update 'github-workflow' to extract changelog release notes via tablish.
 - Add 'changelog' subcommand to generate starter changelogs and extract release notes.
