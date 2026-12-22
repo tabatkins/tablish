@@ -141,82 +141,174 @@ def formatReleaseMetadata(metadata: ReleaseMetadata, *, useColor: bool = False) 
     return "\n".join(lines)
 
 
-def _getPackageVersion() -> str:
-    """Return the installed tablish package version (live pyproject.toml + `-dev+<sha>` when editable)."""
-    return getPackageVersion()
+def _parseReleaseTarget(rawTarget: str) -> tuple[t.BumpType | None, t.Semver | None]:
+    """Parse a release target string into (bumpType, explicitSemver) for argparse."""
+    if rawTarget in _BUMP_TYPES:
+        return (_BUMP_TYPES[rawTarget], None)
+    try:
+        return (None, parseSemver(rawTarget))
+    except ReleaseError as exc:
+        msg = (
+            f"invalid release target {rawTarget!r}: expected 'break'/'major', "
+            + "'feature'/'minor', 'bugfix'/'patch', or a MAJOR.MINOR.PATCH version"
+        )
+        raise argparse.ArgumentTypeError(msg) from exc
 
 
 def _buildArgParser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for tablish."""
-    parser = argparse.ArgumentParser(
-        prog="tablish",
-        description="Release a Python project to PyPI using tablish.kdl and/or [tool.tablish] in pyproject.toml.",
-    )
-    parser.add_argument(
-        "target",
-        metavar="{break,feature,bugfix,major,minor,patch,MAJOR.MINOR.PATCH,info,resume,github-workflow}",
-        help=(
-            "Bump type (break/major, feature/minor, bugfix/patch), explicit MAJOR.MINOR.PATCH version, "
-            + "'info' to print publish metadata, 'resume' to finish an interrupted upload or git release, "
-            + "or 'github-workflow' to create a GitHub Actions release workflow."
-        ),
-    )
-    parser.add_argument(
-        "filename",
-        nargs="?",
-        default=None,
-        help="Optional workflow filename under .github/workflows/ for 'github-workflow' (defaults to release.yml).",
-    )
-    parser.add_argument(
-        "--test",
-        dest="test",
-        action="store_true",
-        help="Upload to test.pypi.org instead (rolls back version files and skips git commit/tag/push).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        dest="dry_run",
-        action="store_true",
-        help="Preview actions without uploading, pushing to git, or writing workflow files.",
-    )
-    parser.add_argument(
-        "--skip-lint",
-        dest="skip_lint",
-        action="store_true",
-        help="Skip running the configured lint command before building (still runs check-manifest if enabled).",
-    )
-    parser.add_argument(
-        "--no-tag",
-        dest="no_tag",
-        action="store_true",
-        help="Skip creating and pushing the git release tag.",
-    )
-    parser.add_argument(
-        "--verbose-pypi",
-        dest="verbose_pypi",
-        action="store_true",
-        help="Pass --verbose to `twine upload` for full PyPI responses and error messages.",
-    )
-    parser.add_argument(
-        "--force",
-        dest="force",
-        action="store_true",
-        help="Overwrite an existing workflow file when running 'github-workflow'.",
-    )
-    parser.add_argument(
+    commonParser = argparse.ArgumentParser(add_help=False)
+    commonParser.add_argument(
         "-C",
         "--project-dir",
         dest="project_dir",
         type=Path,
-        default=None,
+        default=argparse.SUPPRESS,
         help="Path to the target project root directory (defaults to current working directory).",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="tablish",
+        parents=[commonParser],
+        description="Release a Python project to PyPI using tablish.kdl and/or [tool.tablish] in pyproject.toml.",
     )
     parser.add_argument(
         "-V",
         "--version",
         action="version",
-        version=f"%(prog)s {_getPackageVersion()}",
+        version=f"%(prog)s {getPackageVersion()}",
     )
+
+    subparsers = parser.add_subparsers(
+        dest="command",
+        required=True,
+        title="commands",
+    )
+
+    releaseParser = subparsers.add_parser(
+        "release",
+        parents=[commonParser],
+        help="Bump version, build, upload to PyPI, commit, tag, and push.",
+        description="Bump the project version, build distributions, upload to PyPI, and commit/tag/push.",
+    )
+    releaseParser.add_argument(
+        "target",
+        type=_parseReleaseTarget,
+        metavar="{break,feature,bugfix,major,minor,patch,MAJOR.MINOR.PATCH}",
+        help="Bump type (break/major, feature/minor, bugfix/patch) or explicit MAJOR.MINOR.PATCH version.",
+    )
+    releaseParser.add_argument(
+        "--test",
+        dest="test",
+        action="store_true",
+        help="Upload to test.pypi.org instead (rolls back version files and skips git commit/tag/push).",
+    )
+    releaseParser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Preview release actions without uploading or pushing to git.",
+    )
+    releaseParser.add_argument(
+        "--skip-lint",
+        dest="skip_lint",
+        action="store_true",
+        help="Skip running the configured lint command before building (still runs check-manifest if enabled).",
+    )
+    releaseParser.add_argument(
+        "--no-tag",
+        dest="no_tag",
+        action="store_true",
+        help="Skip creating and pushing the git release tag.",
+    )
+    releaseParser.add_argument(
+        "--verbose-pypi",
+        dest="verbose_pypi",
+        action="store_true",
+        help="Pass --verbose to `twine upload` for full PyPI responses and error messages.",
+    )
+
+    infoParser = subparsers.add_parser(
+        "info",
+        parents=[commonParser],
+        help="Display resolved publish metadata and preflight status.",
+        description="Inspect resolved publish metadata, provenance, and preflight status without mutating the repo.",
+    )
+    infoParser.add_argument(
+        "--test",
+        dest="test",
+        action="store_true",
+        help="Preview publish metadata for uploading to test.pypi.org.",
+    )
+    infoParser.add_argument(
+        "--skip-lint",
+        dest="skip_lint",
+        action="store_true",
+        help="Preview publish metadata with the configured lint command skipped.",
+    )
+    infoParser.add_argument(
+        "--no-tag",
+        dest="no_tag",
+        action="store_true",
+        help="Preview publish metadata with git tagging disabled.",
+    )
+    infoParser.add_argument(
+        "--verbose-pypi",
+        dest="verbose_pypi",
+        action="store_true",
+        help="Preview publish metadata with verbose PyPI upload enabled.",
+    )
+
+    resumeParser = subparsers.add_parser(
+        "resume",
+        parents=[commonParser],
+        help="Finish an interrupted PyPI upload or git release.",
+        description="Continue an interrupted release after a PyPI upload has already started or completed.",
+    )
+    resumeParser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Preview remaining upload and git actions without uploading or pushing.",
+    )
+    resumeParser.add_argument(
+        "--no-tag",
+        dest="no_tag",
+        action="store_true",
+        help="Skip creating and pushing the git release tag.",
+    )
+    resumeParser.add_argument(
+        "--verbose-pypi",
+        dest="verbose_pypi",
+        action="store_true",
+        help="Pass --verbose to `twine upload` for full PyPI responses and error messages.",
+    )
+
+    workflowParser = subparsers.add_parser(
+        "github-workflow",
+        parents=[commonParser],
+        help="Create a GitHub Actions release workflow.",
+        description="Create a GitHub Actions workflow under .github/workflows/ matching your configured tag-format.",
+    )
+    workflowParser.add_argument(
+        "filename",
+        nargs="?",
+        default=None,
+        help="Optional workflow filename under .github/workflows/ (defaults to release.yml).",
+    )
+    workflowParser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Preview the generated workflow without writing any files.",
+    )
+    workflowParser.add_argument(
+        "--force",
+        dest="force",
+        action="store_true",
+        help="Overwrite an existing workflow file.",
+    )
+
     return parser
 
 
@@ -224,66 +316,56 @@ def parseArgs(argv: t.Sequence[str] | None = None) -> tuple[ReleaseOptions, Path
     """Parse CLI arguments into ReleaseOptions and an optional project directory."""
     parser = _buildArgParser()
     args = parser.parse_args(argv)
+    projectDir: Path | None = getattr(args, "project_dir", None)
 
-    rawTarget: str = args.target
-    isInfo = False
-    isResume = False
-    isGithubWorkflow = False
-    bump: t.BumpType | None = None
-    explicitVersion: t.Semver | None = None
-
-    if rawTarget == "info":
-        isInfo = True
-    elif rawTarget == "resume":
-        isResume = True
-        if args.test:
-            parser.error("cannot combine 'resume' with --test.")
-    elif rawTarget == "github-workflow":
-        isGithubWorkflow = True
-        invalidFlags = [
-            flag
-            for flag, isSet in (
-                ("--test", args.test),
-                ("--skip-lint", args.skip_lint),
-                ("--no-tag", args.no_tag),
-                ("--verbose-pypi", args.verbose_pypi),
-            )
-            if isSet
-        ]
-        if invalidFlags:
-            parser.error(f"cannot combine 'github-workflow' with {', '.join(invalidFlags)}.")
-    elif rawTarget in _BUMP_TYPES:
-        bump = _BUMP_TYPES[rawTarget]
-    else:
-        try:
-            explicitVersion = parseSemver(rawTarget)
-        except ReleaseError:
-            parser.error(
-                f"invalid release target {rawTarget!r}: expected 'break'/'major', "
-                + "'feature'/'minor', 'bugfix'/'patch', a MAJOR.MINOR.PATCH version, "
-                + "'info', 'resume', or 'github-workflow'.",
-            )
-
-    if args.filename is not None and not isGithubWorkflow:
-        parser.error("a filename argument can only be used with 'github-workflow'.")
-    if args.force and not isGithubWorkflow:
-        parser.error("--force can only be used with 'github-workflow'.")
-
-    options = ReleaseOptions(
-        bump=bump,
-        version=explicitVersion,
-        test=bool(args.test),
-        dryRun=bool(args.dry_run),
-        skipLint=bool(args.skip_lint),
-        noTag=bool(args.no_tag),
-        verbosePypi=bool(args.verbose_pypi),
-        info=isInfo,
-        resume=isResume,
-        githubWorkflow=isGithubWorkflow,
-        workflowFilename=args.filename,
-        force=bool(args.force),
+    if args.command == "release":
+        bump: t.BumpType | None
+        explicitVersion: t.Semver | None
+        bump, explicitVersion = args.target
+        return (
+            ReleaseOptions(
+                bump=bump,
+                version=explicitVersion,
+                test=bool(args.test),
+                dryRun=bool(args.dry_run),
+                skipLint=bool(args.skip_lint),
+                noTag=bool(args.no_tag),
+                verbosePypi=bool(args.verbose_pypi),
+            ),
+            projectDir,
+        )
+    if args.command == "info":
+        return (
+            ReleaseOptions(
+                info=True,
+                test=bool(args.test),
+                skipLint=bool(args.skip_lint),
+                noTag=bool(args.no_tag),
+                verbosePypi=bool(args.verbose_pypi),
+            ),
+            projectDir,
+        )
+    if args.command == "resume":
+        return (
+            ReleaseOptions(
+                resume=True,
+                dryRun=bool(args.dry_run),
+                noTag=bool(args.no_tag),
+                verbosePypi=bool(args.verbose_pypi),
+            ),
+            projectDir,
+        )
+    assert args.command == "github-workflow"
+    workflowFilename: str | None = args.filename
+    return (
+        ReleaseOptions(
+            githubWorkflow=True,
+            workflowFilename=workflowFilename,
+            dryRun=bool(args.dry_run),
+            force=bool(args.force),
+        ),
+        projectDir,
     )
-    return (options, args.project_dir)
 
 
 def main(argv: t.Sequence[str] | None = None) -> int:

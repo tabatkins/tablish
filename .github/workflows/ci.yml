@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           tablish --version
           tablish info -C "$REPO_DIR"
-          tablish bugfix --dry-run --skip-lint -C "$REPO_DIR"
+          tablish release bugfix --dry-run --skip-lint -C "$REPO_DIR"
           if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
             echo "ERROR: Dry run left working tree dirty:" >&2
             git -C "$REPO_DIR" status --porcelain >&2

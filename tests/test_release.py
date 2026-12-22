@@ -212,9 +212,9 @@ def test_parse_and_bump_semver() -> None:
 
 
 def test_parse_args_modes() -> None:
-    """Verify CLI flag parsing, positional semver handling, and invalid target checks."""
+    """Verify CLI subcommand parsing, positional semver handling, -C placement, and invalid flag checks."""
     opts, projectDir = parseArgs(
-        ["feature", "--dry-run", "--test", "--skip-lint", "--no-tag", "--verbose-pypi", "-C", "sub"],
+        ["release", "feature", "--dry-run", "--test", "--skip-lint", "--no-tag", "--verbose-pypi", "-C", "sub"],
     )
     assert opts == ReleaseOptions(
         bump="feature",
@@ -227,25 +227,35 @@ def test_parse_args_modes() -> None:
     )
     assert projectDir == Path("sub")
 
-    opts2, projectDir2 = parseArgs(["2.0.5"])
+    opts2, projectDir2 = parseArgs(["release", "2.0.5"])
     assert opts2 == ReleaseOptions(bump=None, version=(2, 0, 5), verbosePypi=False)
     assert projectDir2 is None
 
-    opts3, projectDir3 = parseArgs(["--dry-run", "3.1.4"])
+    opts3, projectDir3 = parseArgs(["release", "--dry-run", "3.1.4"])
     assert opts3 == ReleaseOptions(bump=None, version=(3, 1, 4), dryRun=True)
     assert projectDir3 is None
 
-    assert parseArgs(["major"]) == (ReleaseOptions(bump="major"), None)
-    assert parseArgs(["minor"]) == (ReleaseOptions(bump="minor"), None)
-    assert parseArgs(["patch"]) == (ReleaseOptions(bump="patch"), None)
+    assert parseArgs(["-C", "sub", "release", "break"]) == (ReleaseOptions(bump="break"), Path("sub"))
+    assert parseArgs(["release", "-C", "sub", "bugfix"]) == (ReleaseOptions(bump="bugfix"), Path("sub"))
+    assert parseArgs(["release", "major"]) == (ReleaseOptions(bump="major"), None)
+    assert parseArgs(["release", "minor"]) == (ReleaseOptions(bump="minor"), None)
+    assert parseArgs(["release", "patch"]) == (ReleaseOptions(bump="patch"), None)
     assert parseArgs(["info"]) == (ReleaseOptions(info=True), None)
     assert parseArgs(["info", "--test", "--no-tag", "-C", "sub"]) == (
         ReleaseOptions(test=True, noTag=True, info=True),
         Path("sub"),
     )
+    assert parseArgs(["-C", "sub", "info", "--skip-lint", "--verbose-pypi"]) == (
+        ReleaseOptions(skipLint=True, verbosePypi=True, info=True),
+        Path("sub"),
+    )
     assert parseArgs(["resume"]) == (ReleaseOptions(resume=True), None)
-    assert parseArgs(["resume", "--dry-run", "--no-tag", "-C", "sub"]) == (
-        ReleaseOptions(dryRun=True, noTag=True, resume=True),
+    assert parseArgs(["resume", "--dry-run", "--no-tag", "--verbose-pypi", "-C", "sub"]) == (
+        ReleaseOptions(dryRun=True, noTag=True, verbosePypi=True, resume=True),
+        Path("sub"),
+    )
+    assert parseArgs(["-C", "sub", "resume", "--dry-run"]) == (
+        ReleaseOptions(dryRun=True, resume=True),
         Path("sub"),
     )
     assert parseArgs(["github-workflow"]) == (ReleaseOptions(githubWorkflow=True), None)
@@ -261,24 +271,38 @@ def test_parse_args_modes() -> None:
         ReleaseOptions(dryRun=True, githubWorkflow=True, workflowFilename="gh-release", force=True),
         Path("sub"),
     )
+    assert parseArgs(["-C", "sub", "github-workflow", "gh-release"]) == (
+        ReleaseOptions(githubWorkflow=True, workflowFilename="gh-release"),
+        Path("sub"),
+    )
 
     for badArgv in (
         [],
-        ["bugfix", "1.2.3"],
+        ["bugfix"],
+        ["2.0.5"],
+        ["release"],
+        ["release", "bugfix", "1.2.3"],
+        ["release", "invalid"],
+        ["release", "1.2"],
+        ["release", "info"],
+        ["release", "resume"],
+        ["release", "github-workflow"],
+        ["release", "--set-version", "2.0.5"],
+        ["release", "bugfix", "--force"],
+        ["--dry-run", "release", "bugfix"],
         ["info", "publish.yml"],
-        ["resume", "publish.yml"],
-        ["github-workflow", "a.yml", "b.yml"],
-        ["invalid"],
-        ["1.2"],
-        ["--set-version", "2.0.5"],
-        ["resume", "--test"],
-        ["bugfix", "--force"],
         ["info", "--force"],
+        ["info", "--dry-run"],
+        ["resume", "publish.yml"],
+        ["resume", "--test"],
+        ["resume", "--skip-lint"],
         ["resume", "--force"],
+        ["github-workflow", "a.yml", "b.yml"],
         ["github-workflow", "--test"],
         ["github-workflow", "--skip-lint"],
         ["github-workflow", "--no-tag"],
         ["github-workflow", "--verbose-pypi"],
+        ["invalid"],
     ):
         with pytest.raises(SystemExit):
             parseArgs(badArgv)
@@ -448,7 +472,7 @@ def test_verbose_pypi_passes_verbose_to_twine_upload(tmp_path: Path, monkeypatch
     )
     logPath = _installFakeTooling(monkeypatch, tmp_path)
 
-    assert main(["bugfix", "--test", "--verbose-pypi", "-C", str(repo)]) == 0
+    assert main(["release", "bugfix", "--test", "--verbose-pypi", "-C", str(repo)]) == 0
 
     calls = _readToolLog(logPath)
     assert [call["tool"] for call in calls] == ["build", "twine", "twine"]
@@ -583,23 +607,23 @@ def test_cli_main_dry_run_and_error_exit_codes(
     _installFakeTooling(monkeypatch, tmp_path)
     monkeypatch.delenv("TWINE_PASSWORD", raising=False)
 
-    assert main(["bugfix", "--dry-run", "-C", str(repo)]) == 0
+    assert main(["release", "bugfix", "--dry-run", "-C", str(repo)]) == 0
     captured = capsys.readouterr()
     assert "Dry run succeeded" in captured.out
 
-    assert main(["2.0.0", "--dry-run", "-C", str(repo)]) == 0
+    assert main(["-C", str(repo), "release", "2.0.0", "--dry-run"]) == 0
     capturedExplicit = capsys.readouterr()
     assert "1.2.3 -> 2.0.0" in capturedExplicit.out
     assert "Dry run succeeded" in capturedExplicit.out
 
-    assert main(["minor", "--dry-run", "-C", str(repo)]) == 0
+    assert main(["release", "minor", "--dry-run", "-C", str(repo)]) == 0
     capturedMinor = capsys.readouterr()
     assert "1.2.3 -> 1.3.0" in capturedMinor.out
     assert "Dry run succeeded" in capturedMinor.out
 
     emptyDir = tmp_path / "empty"
     emptyDir.mkdir()
-    assert main(["bugfix", "--dry-run", "-C", str(emptyDir)]) == 1
+    assert main(["release", "bugfix", "--dry-run", "-C", str(emptyDir)]) == 1
     capturedErr = capsys.readouterr()
     assert "pyproject.toml" in capturedErr.err
 

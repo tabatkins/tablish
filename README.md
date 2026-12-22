@@ -33,16 +33,16 @@ Requires Python 3.12+.
 Run `tablish` from your project's root directory (or pass `-C PATH`):
 
 ```sh
-tablish bugfix                  # bump patch version (or `patch`) and publish to pypi.org
-tablish feature --dry-run       # bump minor version (or `minor`) without uploading or committing
-tablish break --test            # bump major version (or `major`), upload to test.pypi.org, and roll back
-tablish 2.0.0                   # release an explicit version
-tablish bugfix --skip-lint      # skip lint command (still runs check-manifest if enabled)
-tablish bugfix --no-tag         # skip creating/pushing a git tag
-tablish bugfix --verbose-pypi   # show verbose output and error details from PyPI upload
-tablish info                    # display resolved publish metadata (explicit vs defaulted)
-tablish resume                  # finish remaining upload and/or git steps after a failure
-tablish github-workflow [FILE]  # create .github/workflows/release.yml (or FILE) for GitHub Releases
+tablish release bugfix                  # bump patch version (or `patch`) and publish to pypi.org
+tablish release feature --dry-run       # bump minor version (or `minor`) without uploading or committing
+tablish release break --test            # bump major version (or `major`), upload to test.pypi.org, and roll back
+tablish release 2.0.0                   # release an explicit version
+tablish release bugfix --skip-lint      # skip lint command (still runs check-manifest if enabled)
+tablish release bugfix --no-tag         # skip creating/pushing a git tag
+tablish release bugfix --verbose-pypi   # show verbose output and error details from PyPI upload
+tablish info                            # display resolved publish metadata (explicit vs defaulted)
+tablish resume                          # finish remaining upload and/or git steps after a failure
+tablish github-workflow [FILE]          # create .github/workflows/release.yml (or FILE) for GitHub Releases
 ```
 
 ### `tablish info`
